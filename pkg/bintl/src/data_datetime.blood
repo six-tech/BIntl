@@ -912,7 +912,7 @@ pub fn date_pattern(lang: str, territory: str, length: u8, fields_id: u8) -> str
 
 /// Returns CLDR time pattern (`hour_cycle`: 11/12/23; `precision`: 0=Hour, 1=Minute, 2=Second).
 pub fn time_pattern(lang: str, hour_cycle: u8, precision: u8) -> str {
-    let sep: str = match lang { "ja" | "zh" | "de" | "hr" | "fr" | "ru" => " ", _ => "\u{202f}" }
+    let sep: str = match lang { "ja" | "zh" | "hr" | "fr" | "ru" => " ", _ => "\u{202f}" }
     if (hour_cycle == 12u8) {
         return match precision {
             0u8 => "{h}${sep}{a}"

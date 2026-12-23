@@ -1460,7 +1460,7 @@ def gen_data_datetime() -> str:
     # time_pattern
     lines.append("/// Returns CLDR time pattern (`hour_cycle`: 11/12/23; `precision`: 0=Hour, 1=Minute, 2=Second).\n")
     lines.append("pub fn time_pattern(lang: str, hour_cycle: u8, precision: u8) -> str {\n")
-    lines.append("    let sep: str = match lang { \"ja\" | \"zh\" | \"de\" | \"hr\" | \"fr\" | \"ru\" => \" \", _ => \"\\u{202f}\" }\n")
+    lines.append("    let sep: str = match lang { \"ja\" | \"zh\" | \"hr\" | \"fr\" | \"ru\" => \" \", _ => \"\\u{202f}\" }\n")
     lines.append("    if (hour_cycle == 12u8) {\n")
     lines.append("        return match precision {\n")
     lines.append("            0u8 => \"{h}${sep}{a}\"\n")

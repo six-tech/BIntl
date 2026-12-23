@@ -1,0 +1,107 @@
+namespace bintl
+
+/// How long a unit's name is.
+@derive(Copy, Eq)
+pub enum UnitDisplay {
+    /// `"5 km"`.
+    Short
+    /// `"5 kilometers"`.
+    Long
+    /// `"5km"`, where the locale has a narrower form.
+    Narrow
+}
+
+priv fn UnitDisplay.to_code(d: UnitDisplay) -> u8 {
+    match d {
+        .Short => 0u8
+        .Long => 1u8
+        .Narrow => 2u8
+    }
+}
+
+/// How `UnitFormatter` shows amounts.
+@derive(Copy, Eq)
+pub struct UnitOptions {
+    /// How long the unit's name is.
+    pub display: UnitDisplay
+    /// Trailing zeros pad the fraction to this many digits (`0` by default).
+    pub minimum_fraction_digits: Option<u8>
+    /// The fraction is rounded, half away from zero, to this many digits (`3` by default).
+    pub maximum_fraction_digits: Option<u8>
+}
+
+/// Default unit formatting options (`Short`, 0..=3 fraction digits).
+pub fn UnitOptions.default() -> UnitOptions {
+    UnitOptions {
+        display: .Short
+        minimum_fraction_digits: .None
+        maximum_fraction_digits: .None
+    }
+}
+
+/// The unit's name at `display`, with the default digits.
+pub fn UnitOptions.new(display: UnitDisplay) -> UnitOptions {
+    UnitOptions {
+        display: display
+        minimum_fraction_digits: .None
+        maximum_fraction_digits: .None
+    }
+}
+
+/// Formats amounts of a unit of measure (`"5 km"`, `"5 kilometers"`, `"3,5 l"`), using CLDR's
+/// 96 units of length, area, volume, mass and duration without converting the amount.
+pub struct UnitFormatter {
+    priv lang: str
+    priv territory: str
+    priv unit_id: str
+    priv display: UnitDisplay
+    priv num_fmt: NumberFormatter
+    priv plural_rules: PluralRules
+}
+
+/// Creates a formatter of amounts of `unit` (a CLDR unit id such as `"kilometer"`) for `locale`,
+/// honoring its `-u-nu-` numbering system extension.
+pub fn UnitFormatter.new(locale: Locale, unit: str, options: UnitOptions) -> UnitFormatter fails { IntlError } {
+    let frac: (u8, u8) = fraction_digits(options.minimum_fraction_digits, options.maximum_fraction_digits, 3u8)?
+    let trimmed: str = unit.trim()
+    if !is_known_unit(trimmed) {
+        fail .InvalidOptions("`$unit` is not a unit of length, area, volume, mass or duration that names are known for")
+    }
+    let num_opts: NumberOptions = NumberOptions {
+        style: .Decimal
+        minimum_integer_digits: 1u8
+        minimum_fraction_digits: .Some(frac.0)
+        maximum_fraction_digits: .Some(frac.1)
+        grouping: .Auto
+        sign_display: .Auto
+    }
+    let num_fmt: NumberFormatter = NumberFormatter.new(locale, num_opts)?
+    let territory: str = locale.territory.clone() ?? ""
+    UnitFormatter {
+        lang: locale.language.clone()
+        territory: territory
+        unit_id: trimmed
+        display: options.display
+        num_fmt: num_fmt
+        plural_rules: PluralRules.new(locale, .Cardinal)
+    }
+}
+
+/// All 96 CLDR unit IDs that `UnitFormatter` supports.
+pub fn UnitFormatter.units() -> [str; 96] {
+    UNIT_IDS
+}
+
+/// The unit's canonical CLDR id.
+pub fn UnitFormatter.unit(fmt: UnitFormatter) -> str {
+    fmt.unit_id.clone()
+}
+
+/// Formats `amount` of the unit, rounding and padding its fraction per `UnitOptions`.
+pub fn UnitFormatter.format(fmt: UnitFormatter, amount: Number) -> str {
+    let resolved: Number = fmt.num_fmt.resolve(amount)
+    let pcat: u8 = fmt.plural_rules.category(resolved).to_code()
+    let num_str: str = fmt.num_fmt.format(amount)
+    let pattern: str = unit_pattern(fmt.lang, fmt.territory, fmt.unit_id, fmt.display.to_code(), pcat) ?? "{n}"
+    pattern.replace("{n}", num_str)
+}

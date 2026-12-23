@@ -1,0 +1,98 @@
+namespace bintl
+
+/// How `CompactNumberFormatter` writes the magnitude.
+@derive(Copy, Eq)
+pub enum CompactDisplay {
+    /// `"1.2K"`, `"3.4M"`.
+    Short
+    /// `"1.2 thousand"`, `"3.4 million"`.
+    Long
+}
+
+/// Formats numbers in compact notation (`"1.2K"`, `"3.4 million"`, `"12 Mio."`), rounding
+/// half away from zero to whole units of the magnitude from two digits on (`15K`), else to
+/// two significant digits (`1.3M`, `0.012`).
+pub struct CompactNumberFormatter {
+    priv lang: str
+    priv territory: str
+    priv display: CompactDisplay
+    priv num_fmt: NumberFormatter
+    priv plural_rules: PluralRules
+}
+
+/// Creates a compact formatter for `locale` (honoring its `-u-nu-` numbering system).
+pub fn CompactNumberFormatter.new(locale: Locale, display: CompactDisplay) -> CompactNumberFormatter fails { IntlError } {
+    let territory: str = locale.territory.clone() ?? ""
+    // Compact notation suppresses grouping on 4-digit uncompacted values (e.g. German "1234").
+    let num_opts: NumberOptions = NumberOptions {
+        style: .Decimal
+        minimum_integer_digits: 1u8
+        minimum_fraction_digits: .Some(0u8)
+        maximum_fraction_digits: .Some(100u8)
+        grouping: .Min2
+        sign_display: .Auto
+    }
+    let num_fmt: NumberFormatter = NumberFormatter.new(locale, num_opts)?
+    CompactNumberFormatter {
+        lang: locale.language.clone()
+        territory: territory
+        display: display
+        num_fmt: num_fmt
+        plural_rules: PluralRules.new(locale, .Cardinal)
+    }
+}
+
+priv fn clamp_mag_u8(mag: i32) -> u8 {
+    if mag <= 0i32 {
+        0u8
+    } else if mag > 255i32 {
+        255u8
+    } else {
+        mag.to_u8()
+    }
+}
+
+priv fn clamp_frac_u8(frac: i32) -> u8 {
+    if frac <= 0i32 {
+        0u8
+    } else if frac > 100i32 {
+        100u8
+    } else {
+        frac.to_u8()
+    }
+}
+
+/// Formats `number` in compact notation, rounded half away from zero to the shown digits.
+pub fn CompactNumberFormatter.format(fmt: CompactNumberFormatter, number: Number) -> str {
+    let is_long: bool = fmt.display is .Long
+    if number.is_zero() {
+        let zero_val: Number = number.clone()
+        round_fraction(mut zero_val, 0u8, 0u8)
+        return fmt.num_fmt.format(zero_val)
+    }
+
+    let mag: i32 = number.magnitude()
+    let init_rule: CompactRule = compact_rule(fmt.lang, fmt.territory, is_long, clamp_mag_u8(mag), 5u8)
+    let exp: i32 = init_rule.divisor_exp.to_i32()
+    let pos: i32 = if mag - exp >= 1i32 { exp } else { mag - 1i32 }
+
+    let scaled: Number = number.clone()
+    scaled.multiply_pow10(-exp)
+    round_fraction(mut scaled, 0u8, clamp_frac_u8(exp - pos))
+
+    // Re-evaluate compact magnitude in case rounding carried into the next tier (e.g. 999950 -> 1M).
+    let eff_mag: i32 = scaled.magnitude() + exp
+    let eff_mag_u8: u8 = clamp_mag_u8(eff_mag)
+    let rule2: CompactRule = compact_rule(fmt.lang, fmt.territory, is_long, eff_mag_u8, 5u8)
+    if rule2.divisor_exp != init_rule.divisor_exp {
+        let new_exp: i32 = rule2.divisor_exp.to_i32()
+        scaled.multiply_pow10(exp - new_exp)
+        let new_pos: i32 = if eff_mag - new_exp >= 1i32 { new_exp } else { eff_mag - 1i32 }
+        round_fraction(mut scaled, 0u8, clamp_frac_u8(new_exp - new_pos))
+    }
+
+    let pcat: u8 = fmt.plural_rules.category(scaled).to_code()
+    let final_rule: CompactRule = compact_rule(fmt.lang, fmt.territory, is_long, eff_mag_u8, pcat)
+    let formatted_num: str = fmt.num_fmt.format(scaled)
+    final_rule.pattern.replace("{n}", formatted_num)
+}

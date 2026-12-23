@@ -1,0 +1,270 @@
+namespace bintl
+
+/// Which differences between two strings tell them apart.
+@derive(Copy, Eq)
+pub enum Sensitivity {
+    /// Only base letters: `a` = `á` = `A`.
+    Base
+    /// Base letters and accents: `a` != `á`, `a` = `A`.
+    Accent
+    /// Base letters and case: `a` != `A`, `a` = `á`.
+    Case
+    /// Base letters, accents and case: `a` != `á` != `A`.
+    Variant
+}
+
+/// Which case sorts first between strings that differ only in case.
+@derive(Copy, Eq)
+pub enum CaseFirst {
+    /// As the locale does (lowercase first in most).
+    Locale
+    /// `A` before `a`.
+    Upper
+    /// `a` before `A`.
+    Lower
+}
+
+/// How `Collator` compares strings; the defaults match `Intl.Collator`.
+@derive(Copy, Eq)
+pub struct CollatorOptions {
+    /// The differences that count.
+    pub sensitivity: Sensitivity
+    /// Digits compare as numbers: `"2"` before `"10"`.
+    pub numeric: bool
+    /// Which case sorts first.
+    pub case_first: CaseFirst
+    /// Spaces and punctuation are ignored: `"ab"` = `"a-b"`.
+    pub ignore_punctuation: bool
+}
+
+/// Default collation options (`Variant`, non-numeric, locale case order, keep punctuation).
+pub fn CollatorOptions.default() -> CollatorOptions {
+    CollatorOptions {
+        sensitivity: .Variant
+        numeric: false
+        case_first: .Locale
+        ignore_punctuation: false
+    }
+}
+
+/// Compares and sorts strings in a locale's alphabetical order using UCA multi-level weights
+/// and locale tailorings (`hr`, `de`, `de-u-co-phonebk`, `sv`, `en`).
+@derive(Copy, Eq)
+pub struct Collator {
+    priv tailoring: u8
+    priv sensitivity: Sensitivity
+    priv numeric: bool
+    priv upper_first: bool
+    priv ignore_punctuation: bool
+}
+
+/// Creates a collator for `locale`; honors `-u-co-`, `-u-kn-`, and `-u-kf-` unless overridden.
+pub fn Collator.new(locale: Locale, options: CollatorOptions) -> Collator {
+    let co: str = locale.u_extension("co") ?? ""
+    let tailoring: u8 = collation_tailoring(locale.language, co)
+    let numeric: bool = options.numeric || match locale.u_extension("kn") {
+        .Some(v) => v != "false"
+        .None => false
+    }
+    let upper_first: bool = match options.case_first {
+        .Upper => true
+        .Lower => false
+        .Locale => match locale.u_extension("kf") {
+            .Some("upper") => true
+            _ => false
+        }
+    }
+    Collator {
+        tailoring: tailoring
+        sensitivity: options.sensitivity
+        numeric: numeric
+        upper_first: upper_first
+        ignore_punctuation: options.ignore_punctuation
+    }
+}
+
+@derive(Eq)
+priv enum KeyToken {
+    Weight(CollationWeight)
+    Number(str)
+}
+
+priv fn push_cp_weight(mut out: Vec<KeyToken>, cp: u32, tailoring: u8) {
+    if collation_expansion(cp, tailoring) is .Some(pair) {
+        out.push(.Weight(collation_weight(pair.0, tailoring)))
+        out.push(.Weight(collation_weight(pair.1, tailoring)))
+    } else if is_variable_punct(cp) {
+        // Place non-ignored variable punctuation before digits and letters as in UCA.
+        out.push(.Weight(CollationWeight { primary: 100u32 + cp, secondary: 0u16, tertiary: 0u8 }))
+    } else {
+        out.push(.Weight(collation_weight(cp, tailoring)))
+    }
+}
+
+priv fn strip_leading_zero_digits(s: str, start: u64, end: u64) -> str {
+    let p: u64 = start
+    while p + 1u64 < end && s.byte(p) == '0' {
+        p += 1u64
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(end - p)
+    for i in p..end {
+        out.push_byte(s.byte(i))
+    }
+    out.to_str() catch { std.Malformed { .. } => "0" }
+}
+
+priv fn build_tokens(s: str, c: Collator) -> Vec<KeyToken> {
+    let out: Vec<KeyToken> = []
+    let len: u64 = s.len()
+    let at: u64 = 0u64
+    while at < len {
+        let dec: std.text.Decoded = std.text.decode_char(s, at)
+        let cp: u32 = dec.c
+        if c.ignore_punctuation && is_variable_punct(cp) {
+            at += dec.len
+            continue
+        }
+        if c.numeric && cp >= 0x30u32 && cp <= 0x39u32 {
+            let start: u64 = at
+            let end: u64 = at + dec.len
+            while end < len && std.text.is_ascii_digit(s.byte(end)) {
+                end += 1u64
+            }
+            out.push(.Number(strip_leading_zero_digits(s, start, end)))
+            at = end
+            continue
+        }
+        push_cp_weight(mut out, cp, c.tailoring)
+        at += dec.len
+    }
+    out
+}
+
+priv fn cmp_u64(a: u64, b: u64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn cmp_u32(a: u32, b: u32) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn cmp_u16(a: u16, b: u16) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn cmp_u8(a: u8, b: u8) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn cmp_primary_token(a: KeyToken, b: KeyToken) -> Ordering {
+    match a {
+        .Number(na) => match b {
+            .Number(nb) => {
+                let lc: Ordering = cmp_u64(na.len(), nb.len())
+                if lc is .Equal { std.text.cmp(na, nb) } else { lc }
+            }
+            .Weight(wb) => cmp_u32(500u32, wb.primary)
+        }
+        .Weight(wa) => match b {
+            .Number(_) => cmp_u32(wa.primary, 500u32)
+            .Weight(wb) => cmp_u32(wa.primary, wb.primary)
+        }
+    }
+}
+
+priv fn token_secondary(t: KeyToken) -> u16 {
+    match t {
+        .Weight(w) => w.secondary
+        .Number(_) => 0u16
+    }
+}
+
+priv fn token_tertiary(t: KeyToken) -> u8 {
+    match t {
+        .Weight(w) => w.tertiary
+        .Number(_) => 0u8
+    }
+}
+
+priv fn compare_level_primary(ta: [KeyToken], tb: [KeyToken]) -> Ordering {
+    let min_len: u64 = std.num.min(ta.len(), tb.len())
+    for i in 0u64..min_len {
+        let ord: Ordering = cmp_primary_token(ta[i], tb[i])
+        if !(ord is .Equal) { return ord }
+    }
+    cmp_u64(ta.len(), tb.len())
+}
+
+priv fn compare_level_secondary(ta: [KeyToken], tb: [KeyToken]) -> Ordering {
+    let min_len: u64 = std.num.min(ta.len(), tb.len())
+    for i in 0u64..min_len {
+        let ord: Ordering = cmp_u16(token_secondary(ta[i]), token_secondary(tb[i]))
+        if !(ord is .Equal) { return ord }
+    }
+    .Equal
+}
+
+priv fn compare_level_tertiary(ta: [KeyToken], tb: [KeyToken], upper_first: bool) -> Ordering {
+    let min_len: u64 = std.num.min(ta.len(), tb.len())
+    for i in 0u64..min_len {
+        let a: u8 = token_tertiary(ta[i])
+        let b: u8 = token_tertiary(tb[i])
+        let ord: Ordering = if upper_first { cmp_u8(b, a) } else { cmp_u8(a, b) }
+        if !(ord is .Equal) { return ord }
+    }
+    .Equal
+}
+
+/// Compares `a` against `b` using this collator's locale tailoring and options.
+pub fn Collator.compare(c: Collator, a: str, b: str) -> Ordering {
+    let ta: Vec<KeyToken> = build_tokens(a, c)
+    let tb: Vec<KeyToken> = build_tokens(b, c)
+    let p_ord: Ordering = compare_level_primary(ta.view_of(), tb.view_of())
+    if !(p_ord is .Equal) { return p_ord }
+    match c.sensitivity {
+        .Base => .Equal
+        .Accent => compare_level_secondary(ta.view_of(), tb.view_of())
+        .Case => compare_level_tertiary(ta.view_of(), tb.view_of(), c.upper_first)
+        .Variant => {
+            let s_ord: Ordering = compare_level_secondary(ta.view_of(), tb.view_of())
+            if !(s_ord is .Equal) { return s_ord }
+            compare_level_tertiary(ta.view_of(), tb.view_of(), c.upper_first)
+        }
+    }
+}
+
+/// Sorts `items` in place in the locale's order; equal items keep their original order.
+pub fn Collator.sort(c: Collator, mut items: Vec<str>) {
+    items.sort_by { a, b => c.compare(a, b) }
+}
+
+/// Sorts `items` in place by the text `key` extracts for each item; equal keys keep their
+/// original relative order.
+pub fn Collator.sort_by_key<T>(c: Collator, mut items: Vec<T>, key: T -> str) {
+    let n: u64 = items.len()
+    if n < 2u64 { return }
+    let keys: Vec<str> = Vec.with_capacity<str>(n)
+    let order: Vec<u64> = Vec.with_capacity<u64>(n)
+    let cur_at: Vec<u64> = Vec.with_capacity<u64>(n)
+    let where_is: Vec<u64> = Vec.with_capacity<u64>(n)
+    for i in 0u64..n {
+        keys.push(key(items[i]))
+        order.push(i)
+        cur_at.push(i)
+        where_is.push(i)
+    }
+    // `std.Vec.sort_by` is stable, so equal keys preserve original index order.
+    order.sort_by { a, b => c.compare(keys[a], keys[b]) }
+    for new_pos in 0u64..n {
+        let want_orig: u64 = order[new_pos]
+        let from_pos: u64 = where_is[want_orig]
+        if from_pos != new_pos {
+            let displaced_orig: u64 = cur_at[new_pos]
+            items.swap(new_pos, from_pos)
+            cur_at[new_pos] = want_orig
+            cur_at[from_pos] = displaced_orig
+            where_is[want_orig] = new_pos
+            where_is[displaced_orig] = from_pos
+        }
+    }
+}

@@ -1,0 +1,78 @@
+namespace bintl
+
+priv fn rel_fmt(tag: str, unit: RelativeTimeUnit, options: RelativeTimeOptions, value: Number) -> str fails { IntlError } {
+    RelativeTimeFormatter.new(parse_locale(tag)?, unit, options)?.format(value)
+}
+
+test "numbers in every unit" {
+    let always: RelativeTimeOptions = RelativeTimeOptions.default()
+    assert rel_fmt("en", .Second, always, Number.from_i64(5i64))? == "in 5 seconds"
+    assert rel_fmt("en", .Minute, always, Number.from_i64(-5i64))? == "5 minutes ago"
+    assert rel_fmt("en", .Hour, always, Number.from_i64(2i64))? == "in 2 hours"
+    assert rel_fmt("en", .Day, always, Number.from_i64(1i64))? == "in 1 day"
+    assert rel_fmt("en", .Day, always, Number.from_i64(-1i64))? == "1 day ago"
+    assert rel_fmt("en", .Week, always, Number.from_i64(3i64))? == "in 3 weeks"
+    assert rel_fmt("en", .Month, always, Number.from_i64(-2i64))? == "2 months ago"
+    assert rel_fmt("en", .Quarter, always, Number.from_i64(1i64))? == "in 1 quarter"
+    assert rel_fmt("en", .Year, always, Number.from_i64(-10i64))? == "10 years ago"
+    assert rel_fmt("en", .Day, always, Number.from_i64(1200i64))? == "in 1,200 days"
+    assert rel_fmt("en", .Hour, always, Number.from_f64(1.5)?)? == "in 1.5 hours"
+}
+
+test "words for nearby times" {
+    let auto: RelativeTimeOptions = RelativeTimeOptions.auto(.Long)
+    assert rel_fmt("en", .Day, auto, Number.from_i64(-1i64))? == "yesterday"
+    assert rel_fmt("en", .Day, auto, Number.from_i64(0i64))? == "today"
+    assert rel_fmt("en", .Day, auto, Number.from_i64(1i64))? == "tomorrow"
+    assert rel_fmt("en", .Day, auto, Number.from_i64(2i64))? == "in 2 days"
+    assert rel_fmt("en", .Week, auto, Number.from_i64(-1i64))? == "last week"
+    assert rel_fmt("en", .Year, auto, Number.from_i64(1i64))? == "next year"
+    assert rel_fmt("en", .Second, auto, Number.from_i64(0i64))? == "now"
+    assert rel_fmt("de", .Day, auto, Number.from_i64(-2i64))? == "vorgestern"
+    assert rel_fmt("hr", .Day, auto, Number.from_i64(1i64))? == "sutra"
+    assert RelativeTimeOptions.auto(.Short).numeric == .Auto
+}
+
+test "shorter styles and other locales" {
+    let short_opts: RelativeTimeOptions = RelativeTimeOptions {
+        style: .Short
+        numeric: .Always
+    }
+    let narrow_opts: RelativeTimeOptions = RelativeTimeOptions {
+        style: .Narrow
+        numeric: .Always
+    }
+    assert rel_fmt("en", .Month, short_opts, Number.from_i64(3i64))? == "in 3 mo."
+    assert rel_fmt("en", .Minute, short_opts, Number.from_i64(-5i64))? == "5 min. ago"
+    assert !rel_fmt("en", .Minute, narrow_opts, Number.from_i64(-5i64))?.is_empty()
+    // The locale's plural forms.
+    let always: RelativeTimeOptions = RelativeTimeOptions.default()
+    assert rel_fmt("hr", .Day, always, Number.from_i64(1i64))? == "za 1 dan"
+    assert rel_fmt("hr", .Day, always, Number.from_i64(3i64))? == "za 3 dana"
+    assert rel_fmt("hr", .Day, always, Number.from_i64(5i64))? == "za 5 dana"
+    assert rel_fmt("hr", .Year, always, Number.from_i64(-5i64))? == "prije 5 godina"
+    assert rel_fmt("de", .Hour, always, Number.from_i64(-3i64))? == "vor 3 Stunden"
+    assert rel_fmt("ja", .Day, always, Number.from_i64(3i64))? == "3 日後"
+}
+
+test "relative time not a number" {
+    let formatter: RelativeTimeFormatter = RelativeTimeFormatter.new(
+        parse_locale("en")?,
+        .Day,
+        RelativeTimeOptions.default(),
+    )?
+    let nan_res: Result<Number, IntlError> = try Number.from_f64(std.f64.NAN)
+    assert nan_res is .Err(.InvalidNumber(_))
+    // Negative zero is formatted in the past.
+    assert formatter.format(Number.from_f64(-0.0)?) == "0 days ago"
+}
+
+test "relative time formatter doctest" {
+    let en: Locale = parse_locale("en")?
+    let days: RelativeTimeFormatter = RelativeTimeFormatter.new(en, .Day, RelativeTimeOptions.default())?
+    assert days.format(Number.from_i64(3i64)) == "in 3 days"
+    assert days.format(Number.from_i64(-1i64)) == "1 day ago"
+
+    let auto_days: RelativeTimeFormatter = RelativeTimeFormatter.new(en, .Day, RelativeTimeOptions.auto(.Long))?
+    assert auto_days.format(Number.from_i64(-1i64)) == "yesterday"
+}

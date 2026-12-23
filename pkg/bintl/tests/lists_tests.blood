@@ -1,0 +1,42 @@
+namespace bintl
+
+priv fn list_fmt(tag: str, list_type: ListType, style: ListStyle, items: [str]) -> str fails { IntlError } {
+    ListFormatter.new(parse_locale(tag)?, list_type, style).format(items)
+}
+
+test "conjunctions" {
+    assert list_fmt("en", .And, .Long, [])? == ""
+    assert list_fmt("en", .And, .Long, ["Ana"])? == "Ana"
+    assert list_fmt("en", .And, .Long, ["Ana", "Iva"])? == "Ana and Iva"
+    assert list_fmt("en", .And, .Long, ["Ana", "Iva", "Marko"])? == "Ana, Iva, and Marko"
+    assert list_fmt("en-GB", .And, .Long, ["Ana", "Iva", "Marko"])? == "Ana, Iva and Marko"
+    assert list_fmt("en", .And, .Short, ["A", "B", "C"])? == "A, B, & C"
+    assert list_fmt("hr", .And, .Long, ["Ana", "Iva", "Marko"])? == "Ana, Iva i Marko"
+    assert list_fmt("ja", .And, .Long, ["りんご", "みかん"])? == "りんご、みかん"
+}
+
+test "disjunctions and units" {
+    assert list_fmt("en", .Or, .Long, ["tea", "coffee", "juice"])? == "tea, coffee, or juice"
+    // Spanish writes "u" before a word that starts with an "o" sound, and "e" before "i".
+    assert list_fmt("es", .Or, .Long, ["siete", "ocho"])? == "siete u ocho"
+    assert list_fmt("es", .And, .Long, ["España", "Italia"])? == "España e Italia"
+    assert list_fmt("es", .Or, .Long, ["uno", "Ocho"])? == "uno u Ocho"
+    assert list_fmt("es", .And, .Long, ["agua", "hielo"])? == "agua y hielo"
+    assert list_fmt("en", .Unit, .Long, ["3 feet", "7 inches"])? == "3 feet, 7 inches"
+    assert list_fmt("en", .Unit, .Narrow, ["3′", "7″"])? == "3′ 7″"
+}
+
+test "items are any text" {
+    let formatter: ListFormatter = ListFormatter.new(parse_locale("en")?, .And, .Long)
+    let names: Vec<str> = ["Ana", "Iva"]
+    assert formatter.format(names.view_of()) == "Ana and Iva"
+    assert formatter.format(["Ana", "Iva"]) == "Ana and Iva"
+}
+
+test "list formatter doctest" {
+    let en: ListFormatter = ListFormatter.new(parse_locale("en")?, .And, .Long)
+    assert en.format(["Ana", "Iva", "Marko"]) == "Ana, Iva, and Marko"
+
+    let es: ListFormatter = ListFormatter.new(parse_locale("es")?, .Or, .Long)
+    assert es.format(["siete", "ocho"]) == "siete u ocho"
+}

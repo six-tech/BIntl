@@ -1,0 +1,181 @@
+namespace bintl
+
+/// What a list's items are to each other.
+@derive(Copy, Eq)
+pub enum ListType {
+    /// All of them: `"A, B, and C"`.
+    And
+    /// One of them: `"A, B, or C"`.
+    Or
+    /// Parts of one measure: `"3 feet, 7 inches"`.
+    Unit
+}
+
+priv fn ListType.to_code(t: ListType) -> u8 {
+    match t {
+        .And => 0u8
+        .Or => 1u8
+        .Unit => 2u8
+    }
+}
+
+/// How long the connecting words are.
+@derive(Copy, Eq)
+pub enum ListStyle {
+    /// `"A, B, and C"`.
+    Long
+    /// `"A, B, & C"`.
+    Short
+    /// `"A, B, C"`.
+    Narrow
+}
+
+priv fn ListStyle.to_code(s: ListStyle) -> u8 {
+    match s {
+        .Long => 0u8
+        .Short => 1u8
+        .Narrow => 2u8
+    }
+}
+
+/// Joins items into a list using the locale's separators and conjunctions.
+pub struct ListFormatter {
+    priv lang: str
+    priv list_type: ListType
+    priv pattern: ListPattern
+}
+
+/// Creates a list formatter for `locale`.
+pub fn ListFormatter.new(locale: Locale, list_type: ListType, style: ListStyle) -> ListFormatter {
+    let territory: str = locale.territory.clone() ?? ""
+    let pattern: ListPattern = list_pattern(locale.language, territory, list_type.to_code(), style.to_code())
+    ListFormatter {
+        lang: locale.language.clone()
+        list_type: list_type
+        pattern: pattern
+    }
+}
+
+priv fn ascii_fold_lower(cp: u32) -> u32 {
+    if cp >= 0x41u32 && cp <= 0x5au32 { cp + 32u32 } else { cp }
+}
+
+priv fn is_es_o_vowel(cp: u32) -> bool {
+    let c: u32 = ascii_fold_lower(cp)
+    c == 0x6fu32 || c == 0xf3u32 || c == 0xd3u32 || c == 0xf2u32 || c == 0xd2u32 || c == 0xf4u32 || c == 0xd4u32
+}
+
+priv fn is_es_i_vowel(cp: u32) -> bool {
+    let c: u32 = ascii_fold_lower(cp)
+    c == 0x69u32 || c == 0xedu32 || c == 0xcdu32 || c == 0xecu32 || c == 0xccu32 || c == 0xeeu32 || c == 0xceu32
+}
+
+priv fn is_es_diphthong_after_i(cp: u32) -> bool {
+    let c: u32 = ascii_fold_lower(cp)
+    c == 0x61u32 || c == 0xe1u32 || c == 0xc1u32
+        || c == 0x65u32 || c == 0xe9u32 || c == 0xc9u32
+        || c == 0x6fu32 || c == 0xf3u32 || c == 0xd3u32
+        || c == 0x75u32 || c == 0xfau32 || c == 0xdau32
+}
+
+priv fn starts_with_es_o_sound(s: str) -> bool {
+    let trimmed: str = s.trim()
+    if trimmed.is_empty() { return false }
+    let d0: std.text.Decoded = std.text.decode_char(trimmed, 0u64)
+    let c0: u32 = ascii_fold_lower(d0.c)
+    if is_es_o_vowel(c0) { return true }
+    if c0 == 0x68u32 && d0.len < trimmed.len() {
+        let d1: std.text.Decoded = std.text.decode_char(trimmed, d0.len)
+        return is_es_o_vowel(d1.c)
+    }
+    false
+}
+
+priv fn starts_with_es_i_sound(s: str) -> bool {
+    let trimmed: str = s.trim()
+    if trimmed.is_empty() { return false }
+    let d0: std.text.Decoded = std.text.decode_char(trimmed, 0u64)
+    let c0: u32 = ascii_fold_lower(d0.c)
+    if is_es_i_vowel(c0) {
+        if d0.len < trimmed.len() {
+            let d1: std.text.Decoded = std.text.decode_char(trimmed, d0.len)
+            if is_es_diphthong_after_i(d1.c) { return false }
+        }
+        return true
+    }
+    if c0 == 0x68u32 && d0.len < trimmed.len() {
+        let d1: std.text.Decoded = std.text.decode_char(trimmed, d0.len)
+        if is_es_i_vowel(d1.c) {
+            let next_at: u64 = d0.len + d1.len
+            if next_at < trimmed.len() {
+                let d2: std.text.Decoded = std.text.decode_char(trimmed, next_at)
+                if is_es_diphthong_after_i(d2.c) { return false }
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv fn contextual_template(fmt: ListFormatter, tmpl: str, next_item: str) -> str {
+    if fmt.lang == "es" {
+        match fmt.list_type {
+            .Or => {
+                if starts_with_es_o_sound(next_item) {
+                    return tmpl.replace(" o ", " u ")
+                }
+            }
+            .And => {
+                if starts_with_es_i_sound(next_item) {
+                    return tmpl.replace(" y ", " e ")
+                }
+            }
+            .Unit => {}
+        }
+    }
+    tmpl.clone()
+}
+
+/// Substitutes `{0}` and `{1}` in a single pass so literal `{1}` inside `first` is preserved.
+priv fn join_pair(tmpl: str, first: str, second: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(tmpl.len() + first.len() + second.len())
+    let i: u64 = 0u64
+    let n: u64 = tmpl.len()
+    while i < n {
+        if i + 2u64 < n && tmpl.byte(i) == '{' && tmpl.byte(i + 2u64) == '}' {
+            let tag: u8 = tmpl.byte(i + 1u64)
+            if tag == '0' {
+                out.push_str(first)
+                i += 3u64
+                continue
+            }
+            if tag == '1' {
+                out.push_str(second)
+                i += 3u64
+                continue
+            }
+        }
+        out.push_byte(tmpl.byte(i))
+        i += 1u64
+    }
+    out.to_str() catch { std.Malformed { .. } => first.clone() }
+}
+
+/// Joins `items` in their order; an empty slice returns `""`.
+pub fn ListFormatter.format(fmt: ListFormatter, items: [str]) -> str {
+    let n: u64 = items.len()
+    if n == 0u64 { return "" }
+    if n == 1u64 { return items[0u64].clone() }
+    if n == 2u64 {
+        let tmpl: str = contextual_template(fmt, fmt.pattern.pair, items[1u64])
+        return join_pair(tmpl, items[0u64], items[1u64])
+    }
+    let start_tmpl: str = contextual_template(fmt, fmt.pattern.start, items[1u64])
+    let acc: str = join_pair(start_tmpl, items[0u64], items[1u64])
+    for i in 2u64..(n - 1u64) {
+        let mid_tmpl: str = contextual_template(fmt, fmt.pattern.middle, items[i])
+        acc = join_pair(mid_tmpl, acc, items[i])
+    }
+    let end_tmpl: str = contextual_template(fmt, fmt.pattern.end, items[n - 1u64])
+    join_pair(end_tmpl, acc, items[n - 1u64])
+}

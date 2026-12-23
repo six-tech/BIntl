@@ -1,0 +1,70 @@
+namespace bintl
+
+priv fn compact_fmt(tag: str, display: CompactDisplay, value: Number) -> str fails { IntlError } {
+    CompactNumberFormatter.new(parse_locale(tag)?, display)?.format(value)
+}
+
+test "short compact numbers" {
+    assert compact_fmt("en", .Short, Number.from_i64(999i64))? == "999"
+    assert compact_fmt("en", .Short, Number.from_i64(1234i64))? == "1.2K"
+    assert compact_fmt("en", .Short, Number.from_i64(15300i64))? == "15K"
+    assert compact_fmt("en", .Short, Number.from_i64(2500000i64))? == "2.5M"
+    assert compact_fmt("en", .Short, Number.from_u64(7000000000u64))? == "7B"
+    assert compact_fmt("en", .Short, Number.from_i64(-1234i64))? == "-1.2K"
+    assert compact_fmt("en", .Short, Number.from_i64(0i64))? == "0"
+    // Exact decimals and floats are numbers too.
+    assert compact_fmt("en", .Short, Number.parse("1250000")?)? == "1.3M"
+    assert compact_fmt("en", .Short, Number.from_f64(1234.5)?)? == "1.2K"
+}
+
+test "compact numbers round half away from zero" {
+    assert compact_fmt("en", .Short, Number.from_i64(1250000i64))? == "1.3M"
+    assert compact_fmt("en", .Short, Number.from_i64(-1250000i64))? == "-1.3M"
+    assert compact_fmt("en", .Short, Number.from_i64(1150i64))? == "1.2K"
+    assert compact_fmt("en", .Short, Number.from_i64(15500i64))? == "16K"
+    // Rounding up reaches the next magnitude.
+    assert compact_fmt("en", .Short, Number.from_i64(999950i64))? == "1M"
+    assert compact_fmt("en", .Short, Number.from_i64(99950i64))? == "100K"
+    assert compact_fmt("en", .Short, Number.from_f64(999.5)?)? == "1K"
+    // Below the first magnitude: two significant digits.
+    assert compact_fmt("en", .Short, Number.from_f64(12.345)?)? == "12"
+    assert compact_fmt("en", .Short, Number.from_f64(1.25)?)? == "1.3"
+    assert compact_fmt("en", .Short, Number.from_f64(0.0123)?)? == "0.012"
+}
+
+test "long compact numbers" {
+    assert compact_fmt("en", .Long, Number.from_i64(1234i64))? == "1.2 thousand"
+    assert compact_fmt("en", .Long, Number.from_i64(3400000i64))? == "3.4 million"
+    assert compact_fmt("de", .Long, Number.from_i64(1000000i64))? == "1 Million"
+    assert compact_fmt("de", .Long, Number.from_i64(3400000i64))? == "3,4 Millionen"
+}
+
+test "compact numbers follow the locale" {
+    // German abbreviates from a million; a thousand is written out.
+    assert compact_fmt("de", .Short, Number.from_i64(1234i64))? == "1234"
+    assert compact_fmt("de", .Short, Number.from_i64(2500000i64))? == "2,5\u{a0}Mio."
+    // Japanese groups by ten thousands.
+    assert compact_fmt("ja", .Short, Number.from_i64(12345i64))? == "1.2万"
+    // Indian English has lakh and crore.
+    assert compact_fmt("en-IN", .Short, Number.from_i64(1500000i64))? == "15L"
+    // A numbering system from the locale.
+    assert compact_fmt("ar-u-nu-arab", .Short, Number.from_i64(1234i64))? == "١٫٢\u{a0}ألف"
+}
+
+test "compact not a number" {
+    let formatter: CompactNumberFormatter = CompactNumberFormatter.new(parse_locale("en")?, .Short)?
+    let nan_res: Result<Number, IntlError> = try Number.from_f64(std.f64.NAN)
+    assert nan_res is .Err(.InvalidNumber(_))
+    let inf_res: Result<Number, IntlError> = try Number.from_f64(std.f64.INFINITY)
+    assert inf_res is .Err(.InvalidNumber(_))
+    assert formatter.format(Number.from_i64(0i64)) == "0"
+}
+
+test "compact number formatter doctest" {
+    let en: CompactNumberFormatter = CompactNumberFormatter.new(parse_locale("en")?, .Short)?
+    assert en.format(Number.from_i64(1234i64)) == "1.2K"
+    assert en.format(Number.from_i64(15300000i64)) == "15M"
+
+    let de: CompactNumberFormatter = CompactNumberFormatter.new(parse_locale("de")?, .Long)?
+    assert de.format(Number.from_i64(3400000i64)) == "3,4 Millionen"
+}

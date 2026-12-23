@@ -1,0 +1,158 @@
+namespace bintl
+
+/// The unit a relative time counts in.
+@derive(Copy, Eq)
+pub enum RelativeTimeUnit {
+    /// `"in 5 seconds"`.
+    Second
+    /// `"5 minutes ago"`.
+    Minute
+    /// `"in 2 hours"`.
+    Hour
+    /// `"in 3 days"`, `"tomorrow"`.
+    Day
+    /// `"last week"`.
+    Week
+    /// `"in 2 months"`.
+    Month
+    /// `"next quarter"`.
+    Quarter
+    /// `"3 years ago"`.
+    Year
+}
+
+priv fn RelativeTimeUnit.to_code(u: RelativeTimeUnit) -> u8 {
+    match u {
+        .Second => 0u8
+        .Minute => 1u8
+        .Hour => 2u8
+        .Day => 3u8
+        .Week => 4u8
+        .Month => 5u8
+        .Quarter => 6u8
+        .Year => 7u8
+    }
+}
+
+/// How long the relative time words are.
+@derive(Copy, Eq)
+pub enum RelativeTimeStyle {
+    /// `"in 3 months"`.
+    Long
+    /// `"in 3 mo."`.
+    Short
+    /// `"in 3mo"`, where the locale has narrower words.
+    Narrow
+}
+
+priv fn RelativeTimeStyle.to_code(s: RelativeTimeStyle) -> u8 {
+    match s {
+        .Long => 0u8
+        .Short => 1u8
+        .Narrow => 2u8
+    }
+}
+
+/// Whether the locale's words for nearby times replace numbers.
+@derive(Copy, Eq)
+pub enum RelativeTimeNumeric {
+    /// Always a number: `"in 1 day"`, `"1 day ago"`.
+    Always
+    /// A word where the locale has one: `"tomorrow"`, `"yesterday"`, `"now"`.
+    Auto
+}
+
+/// Options controlling `RelativeTimeFormatter`.
+@derive(Copy, Eq)
+pub struct RelativeTimeOptions {
+    /// How long the words are.
+    pub style: RelativeTimeStyle
+    /// Numbers, or words for nearby times.
+    pub numeric: RelativeTimeNumeric
+}
+
+/// Default options (`Long`, `Always`).
+pub fn RelativeTimeOptions.default() -> RelativeTimeOptions {
+    RelativeTimeOptions {
+        style: .Long
+        numeric: .Always
+    }
+}
+
+/// Options using the locale's words for nearby times at `style`.
+pub fn RelativeTimeOptions.auto(style: RelativeTimeStyle) -> RelativeTimeOptions {
+    RelativeTimeOptions {
+        style: style
+        numeric: .Auto
+    }
+}
+
+/// Formats a time relative to now in one unit (`"in 3 days"`, `"2 hours ago"`, `"tomorrow"`).
+/// Negative values are in the past (`-0` is in the past too).
+pub struct RelativeTimeFormatter {
+    priv lang: str
+    priv unit: RelativeTimeUnit
+    priv options: RelativeTimeOptions
+    priv num_fmt: NumberFormatter
+    priv plural_rules: PluralRules
+}
+
+/// Creates a relative time formatter for `locale` counting in `unit` (honoring `-u-nu-`).
+pub fn RelativeTimeFormatter.new(
+    locale: Locale,
+    unit: RelativeTimeUnit,
+    options: RelativeTimeOptions,
+) -> RelativeTimeFormatter fails { IntlError } {
+    let num_opts: NumberOptions = NumberOptions {
+        style: .Decimal
+        minimum_integer_digits: 1u8
+        minimum_fraction_digits: .None
+        maximum_fraction_digits: .Some(3u8)
+        grouping: .Auto
+        sign_display: .Never
+    }
+    let num_fmt: NumberFormatter = NumberFormatter.new(locale, num_opts)?
+    RelativeTimeFormatter {
+        lang: locale.language.clone()
+        unit: unit
+        options: options
+        num_fmt: num_fmt
+        plural_rules: PluralRules.new(locale, .Cardinal)
+    }
+}
+
+priv fn auto_offset(value: Number) -> Option<i8> {
+    if !value.is_integer() {
+        return .None
+    }
+    match value.to_str() {
+        "0" => .Some(0i8)
+        "+0" => .Some(0i8)
+        "1" => .Some(1i8)
+        "+1" => .Some(1i8)
+        "2" => .Some(2i8)
+        "+2" => .Some(2i8)
+        "-1" => .Some(-1i8)
+        "-2" => .Some(-2i8)
+        _ => .None
+    }
+}
+
+/// Formats `value` units from now: future when non-negative, past when negative (incl. `-0`).
+pub fn RelativeTimeFormatter.format(fmt: RelativeTimeFormatter, value: Number) -> str {
+    let unit_code: u8 = fmt.unit.to_code()
+    let style_code: u8 = fmt.options.style.to_code()
+    if fmt.options.numeric is .Auto {
+        if auto_offset(value) is .Some(off) {
+            if relative_auto(fmt.lang, unit_code, style_code, off) is .Some(word) {
+                return word
+            }
+        }
+    }
+    let is_future: bool = !value.is_negative()
+    let resolved: Number = fmt.num_fmt.resolve(value)
+    let pcat: u8 = fmt.plural_rules.category(resolved).to_code()
+    let num_str: str = fmt.num_fmt.format(value)
+    let pattern: str = relative_pattern(fmt.lang, unit_code, style_code, is_future, pcat)
+    pattern.replace("{0}", num_str)
+}

@@ -1,0 +1,128 @@
+namespace bintl
+
+priv fn make_collator(tag: str, options: CollatorOptions) -> Collator fails { IntlError } {
+    Collator.new(parse_locale(tag)?, options)
+}
+
+priv fn sorted_strs(tag: str, options: CollatorOptions, items: [str]) -> Vec<str> fails { IntlError } {
+    let out: Vec<str> = []
+    for i in 0u64..items.len() {
+        out.push(items[i].clone())
+    }
+    make_collator(tag, options)?.sort(mut out)
+    out
+}
+
+priv fn cmp_sensitivity(sensitivity: Sensitivity, a: str, b: str) -> Ordering fails { IntlError } {
+    make_collator(
+        "en",
+        CollatorOptions {
+            sensitivity: sensitivity
+            numeric: false
+            case_first: .Locale
+            ignore_punctuation: false
+        },
+    )?.compare(a, b)
+}
+
+test "each locale has its alphabet" {
+    let def: CollatorOptions = CollatorOptions.default()
+    assert sorted_strs(
+        "hr",
+        def,
+        ["Zagreb", "Čakovec", "Cres", "Ćuk", "Dubrovnik", "Šibenik", "Split"],
+    )? == ["Cres", "Čakovec", "Ćuk", "Dubrovnik", "Split", "Šibenik", "Zagreb"]
+    // German sorts "ä" with "a"; Swedish after "z".
+    assert sorted_strs("de", def, ["zebra", "äpfel", "affe"])? == ["affe", "äpfel", "zebra"]
+    assert sorted_strs("sv", def, ["zebra", "äpfel", "affe"])? == ["affe", "zebra", "äpfel"]
+    // Byte order would put every capital first.
+    assert sorted_strs("en", def, ["banana", "Apple", "cherry"])? == ["Apple", "banana", "cherry"]
+}
+
+test "sensitivity" {
+    assert cmp_sensitivity(.Base, "a", "á")? == .Equal
+    assert cmp_sensitivity(.Base, "a", "A")? == .Equal
+    assert cmp_sensitivity(.Accent, "a", "á")? != .Equal
+    assert cmp_sensitivity(.Accent, "a", "A")? == .Equal
+    assert cmp_sensitivity(.Case, "a", "á")? == .Equal
+    assert cmp_sensitivity(.Case, "a", "A")? != .Equal
+    assert cmp_sensitivity(.Variant, "a", "á")? != .Equal
+    assert cmp_sensitivity(.Variant, "a", "A")? != .Equal
+    assert cmp_sensitivity(.Base, "a", "b")? == .Less
+}
+
+test "numbers case and punctuation" {
+    let numeric: CollatorOptions = CollatorOptions {
+        sensitivity: .Variant
+        numeric: true
+        case_first: .Locale
+        ignore_punctuation: false
+    }
+    assert sorted_strs("en", numeric, ["item 10", "item 2", "item 1"])? == ["item 1", "item 2", "item 10"]
+    assert sorted_strs("en", CollatorOptions.default(), ["item 10", "item 2", "item 1"])? == ["item 1", "item 10", "item 2"]
+    let upper: CollatorOptions = CollatorOptions {
+        sensitivity: .Variant
+        numeric: false
+        case_first: .Upper
+        ignore_punctuation: false
+    }
+    assert sorted_strs("en", upper, ["a", "A"])? == ["A", "a"]
+    let lower: CollatorOptions = CollatorOptions {
+        sensitivity: .Variant
+        numeric: false
+        case_first: .Lower
+        ignore_punctuation: false
+    }
+    assert sorted_strs("en", lower, ["A", "a"])? == ["a", "A"]
+    let ignore: CollatorOptions = CollatorOptions {
+        sensitivity: .Base
+        numeric: false
+        case_first: .Locale
+        ignore_punctuation: true
+    }
+    assert make_collator("en", ignore)?.compare("co-op", "coop") == .Equal
+}
+
+test "the locales extensions" {
+    // German phone book order sorts "ä" as "ae".
+    assert sorted_strs(
+        "de-u-co-phonebk",
+        CollatorOptions.default(),
+        ["Ärger", "Adler", "Affe"],
+    )? == ["Adler", "Ärger", "Affe"]
+    // `-u-kn` turns numeric ordering on.
+    assert sorted_strs("en-u-kn", CollatorOptions.default(), ["10", "9"])? == ["9", "10"]
+}
+
+test "sorting by key keeps equal items in order" {
+    let en: Collator = make_collator(
+        "en",
+        CollatorOptions {
+            sensitivity: .Base
+            numeric: false
+            case_first: .Locale
+            ignore_punctuation: false
+        },
+    )?
+    let people: Vec<(str, i64)> = [("Émile", 1i64), ("bob", 2i64), ("Emile", 3i64), ("Bob", 4i64)]
+    en.sort_by_key(mut people) { p => p.0.clone() }
+    assert people == [("bob", 2i64), ("Bob", 4i64), ("Émile", 1i64), ("Emile", 3i64)]
+}
+
+test "collator doctest" {
+    let hr: Collator = Collator.new(parse_locale("hr")?, CollatorOptions.default())
+    let names: Vec<str> = ["Čakovec", "Zagreb", "Cres", "Dubrovnik"]
+    hr.sort(mut names)
+    assert names == ["Cres", "Čakovec", "Dubrovnik", "Zagreb"]
+
+    let options: CollatorOptions = CollatorOptions {
+        sensitivity: .Variant
+        numeric: true
+        case_first: .Locale
+        ignore_punctuation: false
+    }
+    let files: Collator = Collator.new(parse_locale("en")?, options)
+    let list: Vec<str> = ["file10", "file2", "file1"]
+    files.sort(mut list)
+    assert list == ["file1", "file2", "file10"]
+}

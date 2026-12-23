@@ -1,0 +1,165 @@
+namespace bintl
+
+/// How long display names are.
+@derive(Copy, Eq)
+pub enum DisplayNameStyle {
+    /// `"United Kingdom"`.
+    Long
+    /// `"UK"`, where the locale has a shorter name; else the long one.
+    Short
+}
+
+priv fn DisplayNameStyle.to_code(s: DisplayNameStyle) -> u8 {
+    match s {
+        .Long => 0u8
+        .Short => 1u8
+    }
+}
+
+/// Options controlling `DisplayNames`.
+@derive(Copy, Eq)
+pub struct DisplayNamesOptions {
+    /// How long the names are.
+    pub style: DisplayNameStyle
+    /// Shows a dialect's own name (`"British English"`) instead of `"English (United Kingdom)"`.
+    pub dialect: bool
+}
+
+/// Default options (`Long`, `dialect: false`).
+pub fn DisplayNamesOptions.default() -> DisplayNamesOptions {
+    DisplayNamesOptions {
+        style: .Long
+        dialect: false
+    }
+}
+
+/// Names of languages, territories, scripts and locales in a locale's language.
+pub struct DisplayNames {
+    priv lang: str
+    priv options: DisplayNamesOptions
+}
+
+/// Creates a display-name lookup table for `locale`'s language.
+pub fn DisplayNames.new(locale: Locale, options: DisplayNamesOptions) -> DisplayNames {
+    DisplayNames {
+        lang: locale.language.clone()
+        options: options
+    }
+}
+
+priv fn is_all_ascii_alpha(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        if !std.text.is_ascii_alpha(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn is_all_ascii_digit(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn dn_lower(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn dn_upper(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        out.push_byte(if b >= 'a' && b <= 'z' { b - 32u8 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn dn_title(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        if i == 0u64 {
+            out.push_byte(if b >= 'a' && b <= 'z' { b - 32u8 } else { b })
+        } else {
+            out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// The name of the language `code` (`"hr"`, `"zh"`), case-insensitive and trimmed.
+pub fn DisplayNames.language(dn: DisplayNames, code: str) -> Option<str> {
+    let trimmed: str = code.trim()
+    let len: u64 = trimmed.len()
+    if len < 2u64 || len > 8u64 || !is_all_ascii_alpha(trimmed) {
+        return .None
+    }
+    display_language(dn.lang, dn_lower(trimmed))
+}
+
+/// The name of the territory `code` (`"HR"`, `"419"`), case-insensitive and trimmed.
+pub fn DisplayNames.territory(dn: DisplayNames, code: str) -> Option<str> {
+    let trimmed: str = code.trim()
+    let len: u64 = trimmed.len()
+    let valid_alpha2: bool = len == 2u64 && is_all_ascii_alpha(trimmed)
+    let valid_m49: bool = len == 3u64 && is_all_ascii_digit(trimmed)
+    if !valid_alpha2 && !valid_m49 {
+        return .None
+    }
+    display_territory(dn.lang, dn_upper(trimmed), dn.options.style.to_code())
+}
+
+/// The name of the script `code` (`"Latn"`, `"Cyrl"`, `"Zzzz"`), case-insensitive and trimmed.
+pub fn DisplayNames.script(dn: DisplayNames, code: str) -> Option<str> {
+    let trimmed: str = code.trim()
+    if trimmed.len() != 4u64 || !is_all_ascii_alpha(trimmed) {
+        return .None
+    }
+    display_script(dn.lang, dn_title(trimmed))
+}
+
+priv fn base_locale_tag(loc: Locale) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(loc.language)
+    if loc.script is .Some(sc) {
+        out.push_byte('-')
+        out.push_str(sc)
+    }
+    if loc.territory is .Some(tr) {
+        out.push_byte('-')
+        out.push_str(tr)
+    }
+    out.to_str() catch { std.Malformed { .. } => loc.language.clone() }
+}
+
+/// The name of `locale`: its language with script and territory in parentheses
+/// (`"English (Canada)"`), or its dialect's name when `options.dialect` is true.
+pub fn DisplayNames.locale(dn: DisplayNames, loc: Locale) -> str {
+    if dn.options.dialect {
+        let full: str = base_locale_tag(loc)
+        if display_dialect(dn.lang, full) is .Some(name) {
+            return name
+        }
+    }
+    let style_code: u8 = dn.options.style.to_code()
+    let base: str = display_language(dn.lang, loc.language) ?? loc.language.clone()
+    let quals: Vec<str> = []
+    if loc.script is .Some(sc) {
+        quals.push(display_script(dn.lang, sc) ?? sc.clone())
+    }
+    if loc.territory is .Some(tr) {
+        quals.push(display_territory(dn.lang, tr, style_code) ?? tr.clone())
+    }
+    if quals.is_empty() {
+        return base
+    }
+    let joined: str = std.text.join(quals, ", ")
+    "$base ($joined)"
+}
