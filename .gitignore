@@ -6,3 +6,4 @@ target/
 dist/
 __pycache__/
 *.pyc
+todo/
