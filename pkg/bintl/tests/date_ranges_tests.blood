@@ -1,0 +1,92 @@
+namespace bintl
+
+priv fn fmt_range(tag: str, options: DateTimeOptions, start: DateTime, end: DateTime) -> str needs { CalendarSystem } fails { IntlError } {
+    DateRangeFormatter.new(parse_locale(tag)?, options)?.format(start, end)?
+}
+
+priv fn mk_date(year: i32, month: u8, day: u8) -> DateTime fails { IntlError } {
+    DateTime.date(year, month, day)?
+}
+
+test "ends with the locales separator" {
+    provide { GregorianCalendar } {
+        let medium: DateTimeOptions = DateTimeOptions.date(.Medium)
+        let long: DateTimeOptions = DateTimeOptions.date(.Long)
+        assert fmt_range("en-US", medium, mk_date(2026i32, 10u8, 27u8)?, mk_date(2026i32, 10u8, 30u8)?)? == "Oct 27, 2026\u{2009}–\u{2009}Oct 30, 2026"
+        assert fmt_range("de", long, mk_date(2026i32, 10u8, 27u8)?, mk_date(2027i32, 1u8, 5u8)?)? == "27. Oktober 2026\u{2009}–\u{2009}5. Januar 2027"
+        assert fmt_range("ja", medium, mk_date(2026i32, 10u8, 27u8)?, mk_date(2026i32, 10u8, 30u8)?)? == "2026/10/27～2026/10/30"
+        assert fmt_range("ru", long, mk_date(2026i32, 10u8, 27u8)?, mk_date(2026i32, 10u8, 30u8)?)? == "27 октября 2026\u{202f}г.—30 октября 2026\u{202f}г."
+        assert fmt_range("zh-Hant", long, mk_date(2026i32, 10u8, 27u8)?, mk_date(2026i32, 10u8, 30u8)?)? == "2026年10月27日至2026年10月30日"
+    }
+}
+
+test "times of day" {
+    provide { GregorianCalendar } {
+        let start: DateTime = DateTime.new(2026i32, 10u8, 27u8, 9u8, 5u8, 0u8)?
+        let end: DateTime = DateTime.new(2026i32, 10u8, 27u8, 17u8, 30u8, 0u8)?
+        assert fmt_range("en-US", DateTimeOptions.time(.Short), start, end)? == "9:05\u{202f}AM\u{2009}–\u{2009}5:30\u{202f}PM"
+        let h23: DateTimeOptions = DateTimeOptions.time(.Short).with_hour_cycle(.H23)
+        assert fmt_range("en-US", h23, start, end)? == "09:05\u{2009}–\u{2009}17:30"
+        assert fmt_range("en-US", DateTimeOptions.date_time(.Medium), start, end)? == "Oct 27, 2026, 9:05\u{202f}AM\u{2009}–\u{2009}Oct 27, 2026, 5:30\u{202f}PM"
+    }
+}
+
+test "ends that show the same are one" {
+    provide { GregorianCalendar } {
+        let start: DateTime = DateTime.new(2026i32, 10u8, 27u8, 9u8, 5u8, 0u8)?
+        let later: DateTime = DateTime.new(2026i32, 10u8, 27u8, 17u8, 30u8, 0u8)?
+        assert fmt_range("en-US", DateTimeOptions.date(.Long), start, later)? == "October 27, 2026"
+        let months: DateTimeOptions = DateTimeOptions {
+            date_fields: .Some(.YearMonth)
+            time_precision: .None
+            length: .Long
+            hour_cycle: .None
+        }
+        assert fmt_range("en-US", months, mk_date(2026i32, 10u8, 1u8)?, mk_date(2026i32, 10u8, 31u8)?)? == "October 2026"
+        assert fmt_range("en-US", months, mk_date(2026i32, 10u8, 1u8)?, mk_date(2026i32, 11u8, 1u8)?)? == "October 2026\u{2009}–\u{2009}November 2026"
+        let hours: DateTimeOptions = DateTimeOptions {
+            date_fields: .None
+            time_precision: .Some(.Hour)
+            length: .Short
+            hour_cycle: .None
+        }
+        assert fmt_range("en-US", hours, start, DateTime.new(2026i32, 10u8, 27u8, 9u8, 55u8, 0u8)?)? == "9\u{202f}AM"
+    }
+}
+
+test "every field set and length formats" {
+    provide { GregorianCalendar } {
+        let fields: [Option<DateFields>; 11] = [
+            .Some(.Day),
+            .Some(.MonthDay),
+            .Some(.YearMonthDay),
+            .Some(.DayWeekday),
+            .Some(.MonthDayWeekday),
+            .Some(.YearMonthDayWeekday),
+            .Some(.Weekday),
+            .Some(.Month),
+            .Some(.YearMonth),
+            .Some(.Year),
+            .None,
+        ]
+        let start: DateTime = DateTime.new(2026i32, 10u8, 27u8, 9u8, 5u8, 0u8)?
+        let end: DateTime = DateTime.new(2027i32, 1u8, 5u8, 17u8, 30u8, 0u8)?
+        let tags: [str; 7] = ["en-US", "de", "hr", "fr", "ar", "th", "fa"]
+        let lengths: [Length; 3] = [.Short, .Medium, .Long]
+        for tag in tags {
+            for ln in lengths {
+                for df in fields {
+                    let tp: Option<TimePrecision> = if df.is_none() { .Some(.Minute) } else { .None }
+                    let opts: DateTimeOptions = DateTimeOptions {
+                        date_fields: df
+                        time_precision: tp
+                        length: ln
+                        hour_cycle: .None
+                    }
+                    let text: str = fmt_range(tag, opts, start, end)?
+                    assert !text.is_empty()
+                }
+            }
+        }
+    }
+}

@@ -1,5 +1,0 @@
-namespace bintl_calendars
-
-test "bintl.calendars scaffold ready" {
-    assert scaffold_ready()
-}

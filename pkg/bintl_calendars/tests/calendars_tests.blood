@@ -1,0 +1,65 @@
+namespace bintl_calendars
+
+priv fn fmt_cal(tag: str, options: bintl.DateTimeOptions, value: bintl.DateTime) -> str needs { bintl.CalendarSystem } fails { bintl.IntlError } {
+    bintl.DateTimeFormatter.new(bintl.parse_locale(tag)?, options)?.format(value)?
+}
+
+priv fn moment() -> bintl.DateTime fails { bintl.IntlError } {
+    bintl.DateTime.new(2026i32, 10u8, 27u8, 15u8, 45u8, 30u8)?
+}
+
+test "other calendars" {
+    provide { NonGregorianCalendars } {
+        let m: bintl.DateTime = moment()?
+        // Thai uses the Buddhist era (2026 + 543 = 2569).
+        assert fmt_cal("th-TH", bintl.DateTimeOptions.date(.Long), m)?.contains("2569")
+        // Explicit Japanese era calendar.
+        let jp: str = fmt_cal("ja-JP-u-ca-japanese", bintl.DateTimeOptions.date(.Long), m)?
+        assert jp.contains("令和")
+        // Explicit Hebrew calendar (Oct 27, 2026 falls in Hebrew year 5787).
+        let he: str = fmt_cal("en-US-u-ca-hebrew", bintl.DateTimeOptions.date(.Long), m)?
+        assert he.contains("5787")
+    }
+}
+
+test "hebrew conversion unit tests" {
+    assert to_hebrew(2025i32, 9u8, 23u8) == .Some((5786i32, 7u8, 1u8, false))
+    assert to_hebrew(2026i32, 9u8, 11u8) == .Some((5786i32, 6u8, 29u8, false))
+    assert to_hebrew(2026i32, 9u8, 12u8) == .Some((5787i32, 7u8, 1u8, true))
+    assert to_hebrew(2026i32, 10u8, 27u8) == .Some((5787i32, 8u8, 16u8, true))
+    assert to_hebrew(2024i32, 3u8, 20u8) == .Some((5784i32, 13u8, 10u8, true))
+    assert to_hebrew(1970i32, 1u8, 1u8) == .Some((5730i32, 10u8, 23u8, true))
+}
+
+test "persian and japanese era conversions" {
+    assert to_persian(2024i32, 3u8, 20u8) == .Some((1403i32, 1u8, 1u8))
+    assert to_persian(2025i32, 3u8, 21u8) == .Some((1404i32, 1u8, 1u8))
+    assert to_persian(2026i32, 3u8, 21u8) == .Some((1405i32, 1u8, 1u8))
+    assert to_persian(2026i32, 10u8, 27u8) == .Some((1405i32, 8u8, 5u8))
+
+    let .Some((reiwa, ry)) = japanese_era(2019i32, 5u8, 1u8) else {
+        assert false
+        return
+    }
+    assert reiwa.name_ja == "令和"
+    assert ry == 1i32
+
+    let .Some((heisei, hy)) = japanese_era(2019i32, 4u8, 30u8) else {
+        assert false
+        return
+    }
+    assert heisei.name_ja == "平成"
+    assert hy == 31i32
+
+    provide { NonGregorianCalendars } {
+        let greg: str = fmt_cal("th-TH-u-ca-gregory", bintl.DateTimeOptions.date(.Long), moment()?)?
+        assert greg.contains("2026")
+        let time_only: str = fmt_cal("th-TH", bintl.DateTimeOptions.time(.Short), moment()?)?
+        assert time_only == "15:45"
+        let dt_both: str = fmt_cal("th-TH", bintl.DateTimeOptions.date_time(.Long), moment()?)?
+        assert dt_both.contains("2569")
+        assert dt_both.contains("15:45")
+        let jp_gannen: str = fmt_cal("ja-JP-u-ca-japanese", bintl.DateTimeOptions.date(.Long), bintl.DateTime.date(2019i32, 5u8, 1u8)?)?
+        assert jp_gannen.contains("令和元")
+    }
+}

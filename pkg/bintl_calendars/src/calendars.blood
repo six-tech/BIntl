@@ -1,0 +1,283 @@
+namespace bintl_calendars
+
+priv const HEBREW_EPOCH_RD: i64 = -1373427i64
+priv const UNIX_EPOCH_RD: i64 = 719163i64
+
+priv fn is_hebrew_leap(year: i32) -> bool {
+    let y: i64 = year.to_i64()
+    (7i64 * y + 1i64) % 19i64 < 7i64
+}
+
+priv fn hebrew_elapsed_days(year: i32) -> i64 {
+    let y: i64 = year.to_i64()
+    let months: i64 = (235i64 * y - 234i64) / 19i64
+    let parts: i64 = 12084i64 + 13753i64 * months
+    let day: i64 = months * 29i64 + parts / 25920i64
+    if (3i64 * (day + 1i64)) % 7i64 < 3i64 {
+        day + 1i64
+    } else {
+        day
+    }
+}
+
+priv fn hebrew_new_year_elapsed(year: i32) -> i64 {
+    let ny: i64 = hebrew_elapsed_days(year)
+    if hebrew_elapsed_days(year + 1i32) - ny == 356i64 {
+        return ny + 2i64
+    }
+    if ny - hebrew_elapsed_days(year - 1i32) == 382i64 {
+        return ny + 1i64
+    }
+    ny
+}
+
+priv fn hebrew_year_length(year: i32) -> i64 {
+    hebrew_new_year_elapsed(year + 1i32) - hebrew_new_year_elapsed(year)
+}
+
+/// Converts a proleptic Gregorian date to Hebrew `(year, month, day, is_leap_year)` where
+/// `month` uses standard numbering (`1` = Nisan .. `6` = Elul, `7` = Tishri .. `12` = Adar / Adar I,
+/// `13` = Adar II). Returns `.None` for dates before Hebrew year 1.
+pub fn to_hebrew(year: i32, month: u8, day: u8) -> Option<(i32, u8, u8, bool)> {
+    let rd: i64 = bintl.days_from_civil(year, month, day) + UNIX_EPOCH_RD
+    let rel: i64 = rd - HEBREW_EPOCH_RD
+    if rel < 0i64 {
+        return .None
+    }
+    let hy: i32 = ((rel * 98496i64) / 35975351i64 + 1i64).to_i32()
+    if hy < 1i32 {
+        hy = 1i32
+    }
+    while hebrew_new_year_elapsed(hy + 1i32) + HEBREW_EPOCH_RD <= rd {
+        hy += 1i32
+    }
+    while hy > 1i32 && hebrew_new_year_elapsed(hy) + HEBREW_EPOCH_RD > rd {
+        hy -= 1i32
+    }
+    let start_rd: i64 = hebrew_new_year_elapsed(hy) + HEBREW_EPOCH_RD
+    if rd < start_rd {
+        return .None
+    }
+    let yl: i64 = hebrew_year_length(hy)
+    let leap: bool = is_hebrew_leap(hy)
+    let heshvan_len: i64 = if yl % 10i64 == 5i64 { 30i64 } else { 29i64 }
+    let kislev_len: i64 = if yl % 10i64 == 3i64 { 29i64 } else { 30i64 }
+    let rem: i64 = rd - start_rd
+    let seq: Vec<(u8, i64)> = [
+        (7u8, 30i64),
+        (8u8, heshvan_len),
+        (9u8, kislev_len),
+        (10u8, 29i64),
+        (11u8, 30i64),
+    ]
+    if leap {
+        seq.push((12u8, 30i64))
+        seq.push((13u8, 29i64))
+    } else {
+        seq.push((12u8, 29i64))
+    }
+    seq.push((1u8, 30i64))
+    seq.push((2u8, 29i64))
+    seq.push((3u8, 30i64))
+    seq.push((4u8, 29i64))
+    seq.push((5u8, 30i64))
+    seq.push((6u8, 29i64))
+    for entry in seq {
+        if rem < entry.1 {
+            return .Some((hy, entry.0, (rem + 1i64).to_u8(), leap))
+        }
+        rem -= entry.1
+    }
+    .None
+}
+
+/// Converts a proleptic Gregorian date to Persian Solar Hijri (Jalali) `(year, month, day)`.
+pub fn to_persian(year: i32, month: u8, day: u8) -> Option<(i32, u8, u8)> {
+    if year < 622i32 || month < 1u8 || month > 12u8 {
+        return .None
+    }
+    let g_d_m: [i64; 12] = [0i64, 31i64, 59i64, 90i64, 120i64, 151i64, 181i64, 212i64, 243i64, 273i64, 304i64, 334i64]
+    let gy: i64 = year.to_i64()
+    let gm: i64 = month.to_i64()
+    let gd: i64 = day.to_i64()
+    let gy2: i64 = if gm > 2i64 { gy + 1i64 } else { gy }
+    let days: i64 = 355666i64 + 365i64 * gy + (gy2 + 3i64) / 4i64 - (gy2 + 99i64) / 100i64 + (gy2 + 399i64) / 400i64 + gd + g_d_m[(gm - 1i64).to_u64()]
+    let jy: i64 = -1595i64 + 33i64 * (days / 12053i64)
+    days = days % 12053i64
+    jy += 4i64 * (days / 1461i64)
+    days = days % 1461i64
+    if days > 365i64 {
+        jy += (days - 1i64) / 365i64
+        days = (days - 1i64) % 365i64
+    }
+    let jm: i64 = 0i64
+    let jd: i64 = 0i64
+    if days < 186i64 {
+        jm = 1i64 + days / 31i64
+        jd = 1i64 + days % 31i64
+    } else {
+        jm = 7i64 + (days - 186i64) / 30i64
+        jd = 1i64 + (days - 186i64) % 30i64
+    }
+    .Some((jy.to_i32(), jm.to_u8(), jd.to_u8()))
+}
+
+priv fn persian_month_name(lang: str, month: u8) -> str {
+    if lang == "fa" {
+        return match month {
+            1u8 => "فروردین"
+            2u8 => "اردیبهشت"
+            3u8 => "خرداد"
+            4u8 => "تیر"
+            5u8 => "مرداد"
+            6u8 => "شهریور"
+            7u8 => "مهر"
+            8u8 => "آبان"
+            9u8 => "آذر"
+            10u8 => "دی"
+            11u8 => "بهمن"
+            _ => "اسفند"
+        }
+    }
+    match month {
+        1u8 => "Farvardin"
+        2u8 => "Ordibehesht"
+        3u8 => "Khordad"
+        4u8 => "Tir"
+        5u8 => "Mordad"
+        6u8 => "Shahrivar"
+        7u8 => "Mehr"
+        8u8 => "Aban"
+        9u8 => "Azar"
+        10u8 => "Dey"
+        11u8 => "Bahman"
+        _ => "Esfand"
+    }
+}
+
+/// Finds the matching modern Japanese imperial era and 1-based era year for a Gregorian date.
+pub fn japanese_era(year: i32, month: u8, day: u8) -> Option<(JapaneseEra, i32)> {
+    for era in JAPANESE_ERAS {
+        let after_start: bool = if year != era.start_year {
+            year > era.start_year
+        } else if month != era.start_month {
+            month > era.start_month
+        } else {
+            day >= era.start_day
+        }
+        if after_start {
+            return .Some((era.clone(), year - era.start_year + 1i32))
+        }
+    }
+    .None
+}
+
+priv fn active_calendar(locale: bintl.Locale) -> str {
+    if locale.u_extension("ca") is .Some(ca) {
+        return ca
+    }
+    let territory: str = locale.territory.clone() ?? ""
+    default_calendar_for_locale(locale.language, territory)
+}
+
+/// Opt-in CLDR non-Gregorian calendar layer implementing `bintl.CalendarSystem`
+/// (Buddhist, Japanese imperial era, Hebrew, and Persian Solar Hijri).
+pub layer NonGregorianCalendars: bintl.CalendarSystem {
+    fn format_calendar_date(locale: bintl.Locale, dt: bintl.DateTime, opts: bintl.DateTimeOptions) -> Option<str> fails { bintl.IntlError } {
+        let .Some(df) = opts.date_fields else {
+            return .None
+        }
+        let cal: str = active_calendar(locale)
+        if cal == "gregory" || cal == "iso8601" {
+            return .None
+        }
+        let territory: str = locale.territory.clone() ?? ""
+        let len_id: u8 = opts.length.to_id()
+        let fid: u8 = df.to_id()
+        let pat: str = bintl.date_pattern(locale.language, territory, len_id, fid)
+        let zero_cp: u32 = bintl.locale_zero_cp(locale)
+        let wd: u8 = bintl.day_of_week(dt.year, dt.month, dt.day)
+        let standalone: bool = fid == 7u8 || fid == 8u8
+
+        match cal {
+            "buddhist" => {
+                let by: i32 = dt.year + BUDDHIST_YEAR_OFFSET
+                .Some(bintl.render_date_pattern(
+                    pat,
+                    locale.language,
+                    zero_cp,
+                    by,
+                    .None,
+                    dt.month,
+                    .None,
+                    dt.day,
+                    wd,
+                    standalone,
+                ))
+            }
+            "japanese" => {
+                let .Some((era, era_year)) = japanese_era(dt.year, dt.month, dt.day) else {
+                    return .None
+                }
+                let era_label: str = if locale.language == "ja" {
+                    if era_year == 1i32 {
+                        "${era.name_ja}元"
+                    } else {
+                        "${era.name_ja}$era_year"
+                    }
+                } else {
+                    "${era.name_en} $era_year"
+                }
+                .Some(bintl.render_date_pattern(
+                    pat,
+                    locale.language,
+                    zero_cp,
+                    era_year,
+                    .Some(era_label),
+                    dt.month,
+                    .None,
+                    dt.day,
+                    wd,
+                    standalone,
+                ))
+            }
+            "hebrew" => {
+                let .Some((hy, hm, hd, is_leap)) = to_hebrew(dt.year, dt.month, dt.day) else {
+                    return .None
+                }
+                let mname: str = hebrew_month_name(locale.language, hm, is_leap)
+                .Some(bintl.render_date_pattern(
+                    pat,
+                    locale.language,
+                    zero_cp,
+                    hy,
+                    .None,
+                    hm,
+                    .Some(mname),
+                    hd,
+                    wd,
+                    standalone,
+                ))
+            }
+            "persian" => {
+                let .Some((py, pm, pd)) = to_persian(dt.year, dt.month, dt.day) else {
+                    return .None
+                }
+                let mname: str = persian_month_name(locale.language, pm)
+                .Some(bintl.render_date_pattern(
+                    pat,
+                    locale.language,
+                    zero_cp,
+                    py,
+                    .None,
+                    pm,
+                    .Some(mname),
+                    pd,
+                    wd,
+                    standalone,
+                ))
+            }
+            _ => .None
+        }
+    }
+}

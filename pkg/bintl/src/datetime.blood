@@ -1,0 +1,759 @@
+namespace bintl
+
+/// A date and time of day on the ISO (Gregorian) calendar, as a wall clock shows it: no time
+/// zone. By default a formatter shows it on the Gregorian calendar via `GregorianCalendar`;
+/// providing `bintl_calendars.NonGregorianCalendars` shows it in the locale's own calendar.
+@derive(Copy, Eq)
+pub struct DateTime {
+    /// The year; `0` is 1 BCE.
+    pub year: i32
+    /// The month, 1-12.
+    pub month: u8
+    /// The day of the month, from 1.
+    pub day: u8
+    /// The hour, 0-23.
+    pub hour: u8
+    /// The minute, 0-59.
+    pub minute: u8
+    /// The second, 0-59.
+    pub second: u8
+    /// The nanosecond within the second, 0-999,999,999.
+    pub nanosecond: u32
+}
+
+impl std.Show for DateTime {
+    pub fn show(dt: DateTime, mut out: str) {
+        out.push("${dt.year}-${pad2_ascii(dt.month)}-${pad2_ascii(dt.day)}T${pad2_ascii(dt.hour)}:${pad2_ascii(dt.minute)}:${pad2_ascii(dt.second)}")
+    }
+}
+
+priv fn div_rem_euclid_i64(a: i64, b: i64) -> (i64, i64) {
+    let q: i64 = a / b
+    let r: i64 = a % b
+    if r < 0i64 {
+        (q - 1i64, r + b)
+    } else {
+        (q, r)
+    }
+}
+
+priv fn is_leap_year(year: i32) -> bool {
+    let y: i64 = year.to_i64()
+    (y % 4i64 == 0i64 && y % 100i64 != 0i64) || y % 400i64 == 0i64
+}
+
+priv fn days_in_gregorian_month(year: i32, month: u8) -> u8 {
+    match month {
+        1u8 | 3u8 | 5u8 | 7u8 | 8u8 | 10u8 | 12u8 => 31u8
+        4u8 | 6u8 | 9u8 | 11u8 => 30u8
+        2u8 => if is_leap_year(year) { 29u8 } else { 28u8 }
+        _ => 0u8
+    }
+}
+
+/// Howard Hinnant's `civil_from_days`: proleptic Gregorian `(year, month, day)` `days` after
+/// 1970-01-01.
+priv fn civil_from_days_gregorian(days: i64) -> Option<(i32, u8, u8)> {
+    if days > std.i64.MAX - 719468i64 {
+        return .None
+    }
+    let z: i64 = days + 719468i64
+    let (era, doe): (i64, i64) = div_rem_euclid_i64(z, 146097i64)
+    let yoe: i64 = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let doy: i64 = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp: i64 = (5i64 * doy + 2i64) / 153i64
+    let day: i64 = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let month: i64 = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+    let year: i64 = yoe + era * 400i64 + (if month <= 2i64 { 1i64 } else { 0i64 })
+    if year < std.i32.MIN.to_i64() || year > std.i32.MAX.to_i64() {
+        return .None
+    }
+    .Some((year.to_i32(), month.to_u8(), day.to_u8()))
+}
+
+/// Howard Hinnant's `days_from_civil`: days from 1970-01-01 to proleptic Gregorian
+/// `(year, month, day)` (negative before 1970-01-01).
+pub fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+    let y: i64 = year.to_i64() - (if month <= 2u8 { 1i64 } else { 0i64 })
+    let (era, yoe): (i64, i64) = div_rem_euclid_i64(y, 400i64)
+    let m: i64 = month.to_i64()
+    let mp: i64 = if m > 2i64 { m - 3i64 } else { m + 9i64 }
+    let doy: i64 = (153i64 * mp + 2i64) / 5i64 + day.to_i64() - 1i64
+    let doe: i64 = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146097i64 + doe - 719468i64
+}
+
+/// Day of week for a proleptic Gregorian date (`0` = Sunday .. `6` = Saturday).
+pub fn day_of_week(year: i32, month: u8, day: u8) -> u8 {
+    let days: i64 = days_from_civil(year, month, day)
+    let (_, rem): (i64, i64) = div_rem_euclid_i64(days + 4i64, 7i64)
+    rem.to_u8()
+}
+
+/// Validates calendar and clock ranges on `dt`.
+pub fn DateTime.validate(dt: DateTime) -> () fails { IntlError } {
+    if dt.month < 1u8 || dt.month > 12u8 {
+        fail .InvalidDateTime("month ${dt.month} out of range 1..=12")
+    }
+    let max_day: u8 = days_in_gregorian_month(dt.year, dt.month)
+    if dt.day < 1u8 || dt.day > max_day {
+        fail .InvalidDateTime("day ${dt.day} out of range for ${dt.year}-${dt.month}")
+    }
+    if dt.hour >= 24u8 {
+        fail .InvalidDateTime("hour ${dt.hour} out of range 0..=23")
+    }
+    if dt.minute >= 60u8 {
+        fail .InvalidDateTime("minute ${dt.minute} out of range 0..=59")
+    }
+    if dt.second >= 60u8 {
+        fail .InvalidDateTime("second ${dt.second} out of range 0..=59")
+    }
+    if dt.nanosecond >= 1000000000u32 {
+        fail .InvalidDateTime("nanosecond ${dt.nanosecond} out of range")
+    }
+}
+
+/// Midnight at the start of the given Gregorian date.
+pub fn DateTime.date(year: i32, month: u8, day: u8) -> DateTime fails { IntlError } {
+    DateTime.new(year, month, day, 0u8, 0u8, 0u8)?
+}
+
+/// The given Gregorian date and wall time of day.
+pub fn DateTime.new(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> DateTime fails { IntlError } {
+    let dt: DateTime = DateTime {
+        year: year
+        month: month
+        day: day
+        hour: hour
+        minute: minute
+        second: second
+        nanosecond: 0u32
+    }
+    dt.validate()?
+    dt
+}
+
+/// The wall time `millis` milliseconds after 1970-01-01T00:00:00Z, at `utc_offset_seconds`
+/// east of UTC (`3600` for UTC+1).
+pub fn DateTime.from_unix_millis(millis: i64, utc_offset_seconds: i32) -> DateTime fails { IntlError } {
+    let offset_ms: i64 = utc_offset_seconds.to_i64() * 1000i64
+    if offset_ms > 0i64 && millis > std.i64.MAX - offset_ms {
+        fail .InvalidDateTime("$millis ms is out of range")
+    }
+    if offset_ms < 0i64 && millis < std.i64.MIN - offset_ms {
+        fail .InvalidDateTime("$millis ms is out of range")
+    }
+    let local: i64 = millis + offset_ms
+    let (days, in_day): (i64, i64) = div_rem_euclid_i64(local, 86400000i64)
+    let .Some((year, month, day)) = civil_from_days_gregorian(days) else {
+        fail .InvalidDateTime("$millis ms is out of range")
+    }
+    let seconds: i64 = in_day / 1000i64
+    let sub_ms: i64 = in_day % 1000i64
+    DateTime {
+        year: year
+        month: month
+        day: day
+        hour: (seconds / 3600i64).to_u8()
+        minute: ((seconds / 60i64) % 60i64).to_u8()
+        second: (seconds % 60i64).to_u8()
+        nanosecond: (sub_ms * 1000000i64).to_u32()
+    }
+}
+
+priv fn slice_ascii(s: str, start: u64, end: u64) -> Option<str> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(end - start)
+    for i in start..end {
+        out.push_byte(s.byte(i))
+    }
+    (try out.to_str()).ok()
+}
+
+priv fn parse_ascii_digits_u64(s: str) -> Option<u64> {
+    if s.is_empty() { return .None }
+    let acc: u64 = 0u64
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        if !std.text.is_ascii_digit(b) { return .None }
+        let d: u64 = (b - '0').to_u64()
+        if acc > (std.u64.MAX - d) / 10u64 { return .None }
+        acc = acc * 10u64 + d
+    }
+    .Some(acc)
+}
+
+priv fn parse_two_digits_u8(s: str) -> Option<u8> {
+    if s.len() != 2u64 { return .None }
+    let b0: u8 = s.byte(0u64)
+    let b1: u8 = s.byte(1u64)
+    if !std.text.is_ascii_digit(b0) || !std.text.is_ascii_digit(b1) { return .None }
+    .Some(((b0 - '0') * 10u8) + (b1 - '0'))
+}
+
+/// Reads an ISO 8601 local date (`2026-10-27`) or local date and time (`2026-10-27T15:45` with
+/// optional `:ss` and `.fraction` up to 9 digits). Zone offsets and `Z` are refused because the
+/// value represents a wall time. Single source of truth shared with `bi18n`.
+pub fn DateTime.parse_iso_local(text: str) -> DateTime fails { IntlError } {
+    let bad_msg: str = "`$text` is not an ISO 8601 local date or date and time"
+    let len: u64 = text.len()
+    if len == 0u64 {
+        fail .InvalidDateTime(bad_msg)
+    }
+    let sep_pos: Option<u64> = .None
+    for i in 0u64..len {
+        let b: u8 = text.byte(i)
+        if b == 'T' || b == 't' {
+            sep_pos = .Some(i)
+            break
+        }
+    }
+    let date_part: str = match sep_pos {
+        .Some(pos) => {
+            let .Some(dp) = slice_ascii(text, 0u64, pos) else { fail .InvalidDateTime(bad_msg) }
+            dp
+        }
+        .None => text.clone()
+    }
+    let d1: Option<u64> = .None
+    let d2: Option<u64> = .None
+    for i in 0u64..date_part.len() {
+        if date_part.byte(i) == '-' {
+            if d1.is_none() {
+                d1 = .Some(i)
+            } else {
+                d2 = .Some(i)
+                break
+            }
+        }
+    }
+    let .Some(i1) = d1 else { fail .InvalidDateTime(bad_msg) }
+    let .Some(i2) = d2 else { fail .InvalidDateTime(bad_msg) }
+    let .Some(year_str) = slice_ascii(date_part, 0u64, i1) else { fail .InvalidDateTime(bad_msg) }
+    let .Some(month_str) = slice_ascii(date_part, i1 + 1u64, i2) else { fail .InvalidDateTime(bad_msg) }
+    let .Some(day_str) = slice_ascii(date_part, i2 + 1u64, date_part.len()) else { fail .InvalidDateTime(bad_msg) }
+    let .Some(year_u64) = parse_ascii_digits_u64(year_str) else { fail .InvalidDateTime(bad_msg) }
+    if year_u64 > std.i32.MAX.to_u64() { fail .InvalidDateTime(bad_msg) }
+    let .Some(month) = parse_two_digits_u8(month_str) else { fail .InvalidDateTime(bad_msg) }
+    let .Some(day) = parse_two_digits_u8(day_str) else { fail .InvalidDateTime(bad_msg) }
+    let year: i32 = year_u64.to_i32()
+
+    let .Some(tpos) = sep_pos else {
+        return match (try DateTime.date(year, month, day)) {
+            .Ok(v) => v
+            .Err(_) => fail .InvalidDateTime(bad_msg)
+        }
+    }
+    let .Some(time_part) = slice_ascii(text, tpos + 1u64, len) else { fail .InvalidDateTime(bad_msg) }
+    let dot_pos: Option<u64> = .None
+    for i in 0u64..time_part.len() {
+        if time_part.byte(i) == '.' {
+            dot_pos = .Some(i)
+            break
+        }
+    }
+    let clock: str = match dot_pos {
+        .Some(pos) => {
+            let .Some(ck) = slice_ascii(time_part, 0u64, pos) else { fail .InvalidDateTime(bad_msg) }
+            ck
+        }
+        .None => time_part.clone()
+    }
+    let cparts: Vec<str> = clock.split(":")
+    if cparts.len() != 2u64 && cparts.len() != 3u64 {
+        fail .InvalidDateTime(bad_msg)
+    }
+    let .Some(hour) = parse_two_digits_u8(cparts[0u64]) else { fail .InvalidDateTime(bad_msg) }
+    let .Some(minute) = parse_two_digits_u8(cparts[1u64]) else { fail .InvalidDateTime(bad_msg) }
+    let second: u8 = if cparts.len() == 3u64 {
+        let .Some(sec) = parse_two_digits_u8(cparts[2u64]) else { fail .InvalidDateTime(bad_msg) }
+        sec
+    } else {
+        0u8
+    }
+    let nanosecond: u32 = if dot_pos is .Some(pos) {
+        let .Some(frac) = slice_ascii(time_part, pos + 1u64, time_part.len()) else { fail .InvalidDateTime(bad_msg) }
+        if frac.is_empty() || frac.len() > 9u64 {
+            fail .InvalidDateTime(bad_msg)
+        }
+        let ns: u32 = 0u32
+        let scale: u32 = 100000000u32
+        for i in 0u64..frac.len() {
+            let b: u8 = frac.byte(i)
+            if !std.text.is_ascii_digit(b) {
+                fail .InvalidDateTime(bad_msg)
+            }
+            ns += (b - '0').to_u32() * scale
+            scale /= 10u32
+        }
+        ns
+    } else {
+        0u32
+    }
+    let dt: DateTime = DateTime {
+        year: year
+        month: month
+        day: day
+        hour: hour
+        minute: minute
+        second: second
+        nanosecond: nanosecond
+    }
+    match (try dt.validate()) {
+        .Ok(_) => dt
+        .Err(_) => fail .InvalidDateTime(bad_msg)
+    }
+}
+
+/// Which parts of the date to show.
+@derive(Copy, Eq)
+pub enum DateFields {
+    /// "1".
+    Day
+    /// "January 1".
+    MonthDay
+    /// "January 1, 2000".
+    YearMonthDay
+    /// "Saturday 1".
+    DayWeekday
+    /// "Saturday, January 1".
+    MonthDayWeekday
+    /// "Saturday, January 1, 2000".
+    YearMonthDayWeekday
+    /// "Saturday".
+    Weekday
+    /// "January", alone; no time of day goes with it.
+    Month
+    /// "January 2000"; no time of day goes with it.
+    YearMonth
+    /// "2000"; no time of day goes with it.
+    Year
+}
+
+/// Numeric identifier matching `data_datetime.date_pattern`.
+pub fn DateFields.to_id(f: DateFields) -> u8 {
+    match f {
+        .Day => 0u8
+        .MonthDay => 1u8
+        .YearMonthDay => 2u8
+        .DayWeekday => 3u8
+        .MonthDayWeekday => 4u8
+        .YearMonthDayWeekday => 5u8
+        .Weekday => 6u8
+        .Month => 7u8
+        .YearMonth => 8u8
+        .Year => 9u8
+    }
+}
+
+/// How long the formatted text is.
+@derive(Copy, Eq)
+pub enum Length {
+    /// "1/1/00".
+    Short
+    /// "Jan 1, 2000".
+    Medium
+    /// "January 1, 2000".
+    Long
+}
+
+/// Numeric identifier matching `data_datetime`.
+pub fn Length.to_id(ln: Length) -> u8 {
+    match ln {
+        .Short => 0u8
+        .Medium => 1u8
+        .Long => 2u8
+    }
+}
+
+/// How precisely the time of day is shown.
+@derive(Copy, Eq)
+pub enum TimePrecision {
+    /// "3 PM".
+    Hour
+    /// "3:45 PM".
+    Minute
+    /// "3:45:12 PM".
+    Second
+}
+
+/// Numeric identifier matching `data_datetime.time_pattern`.
+pub fn TimePrecision.to_id(tp: TimePrecision) -> u8 {
+    match tp {
+        .Hour => 0u8
+        .Minute => 1u8
+        .Second => 2u8
+    }
+}
+
+/// The clock the time of day is shown on, overriding the locale's.
+@derive(Copy, Eq)
+pub enum HourCycle {
+    /// 0-11, as sometimes in Japan (`h11`).
+    H11
+    /// 1-12, with AM and PM (`h12`).
+    H12
+    /// 0-23 (`h23`).
+    H23
+}
+
+/// Parses a Unicode hour cycle: `h11`, `h12`, `h23`, or `h24` (mapped to `H23`).
+pub fn HourCycle.parse(text: str) -> HourCycle fails { IntlError } {
+    let trimmed: str = text.trim()
+    let lower_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(trimmed.len())
+    for i in 0u64..trimmed.len() {
+        let b: u8 = trimmed.byte(i)
+        lower_buf.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    let lower: str = lower_buf.to_str() catch { std.Malformed { .. } => fail .InvalidOptions("`$text` is not an hour cycle") }
+    match lower {
+        "h11" => .H11
+        "h12" => .H12
+        "h23" | "h24" => .H23
+        _ => fail .InvalidOptions("`$text` is not an hour cycle")
+    }
+}
+
+/// Numeric hour-cycle code matching `data_datetime.time_pattern` (11, 12, or 23).
+pub fn HourCycle.to_code(hc: HourCycle) -> u8 {
+    match hc {
+        .H11 => 11u8
+        .H12 => 12u8
+        .H23 => 23u8
+    }
+}
+
+/// What `DateTimeFormatter` shows: the date's fields, the time of day's precision, or both.
+@derive(Copy, Eq)
+pub struct DateTimeOptions {
+    /// The date's fields; `.None` shows no date.
+    pub date_fields: Option<DateFields>
+    /// The time of day's precision; `.None` shows no time of day.
+    pub time_precision: Option<TimePrecision>
+    /// The length of the whole text.
+    pub length: Length
+    /// The clock, when not the locale's (nor its `-u-hc-` extension's).
+    pub hour_cycle: Option<HourCycle>
+}
+
+/// Year, month and day at `length`: "Jan 1, 2000".
+pub fn DateTimeOptions.date(length: Length) -> DateTimeOptions {
+    DateTimeOptions {
+        date_fields: .Some(.YearMonthDay)
+        time_precision: .None
+        length: length
+        hour_cycle: .None
+    }
+}
+
+/// Hours and minutes at `length`: "3:45 PM".
+pub fn DateTimeOptions.time(length: Length) -> DateTimeOptions {
+    DateTimeOptions {
+        date_fields: .None
+        time_precision: .Some(.Minute)
+        length: length
+        hour_cycle: .None
+    }
+}
+
+/// Year, month and day with hours and minutes at `length`: "Jan 1, 2000, 3:45 PM".
+pub fn DateTimeOptions.date_time(length: Length) -> DateTimeOptions {
+    DateTimeOptions {
+        date_fields: .Some(.YearMonthDay)
+        time_precision: .Some(.Minute)
+        length: length
+        hour_cycle: .None
+    }
+}
+
+/// Default date formatting options (`date(.Medium)`).
+pub fn DateTimeOptions.default() -> DateTimeOptions {
+    DateTimeOptions.date(.Medium)
+}
+
+/// Returns these options with the clock overridden to `hour_cycle`.
+pub fn DateTimeOptions.with_hour_cycle(move opts: DateTimeOptions, hour_cycle: HourCycle) -> DateTimeOptions {
+    opts.hour_cycle = .Some(hour_cycle)
+    opts
+}
+
+/// Pluggable calendar formatting seam. Core `bintl` provides `GregorianCalendar`;
+/// opt-in `bintl.calendars` provides `NonGregorianCalendars`.
+pub service CalendarSystem default GregorianCalendar {
+    fn format_calendar_date(locale: Locale, dt: DateTime, opts: DateTimeOptions) -> Option<str> fails { IntlError }
+}
+
+/// Default zero-cost Gregorian calendar layer (delegates back to core Gregorian formatting).
+pub layer GregorianCalendar: CalendarSystem {
+    fn format_calendar_date(_locale: Locale, _dt: DateTime, _opts: DateTimeOptions) -> Option<str> fails { IntlError } {
+        .None
+    }
+}
+
+priv fn pad2_ascii(n: u8) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2u64)
+    out.push_byte('0' + (n / 10u8))
+    out.push_byte('0' + (n % 10u8))
+    out.to_str() catch { std.Malformed { .. } => "00" }
+}
+
+priv fn push_localized_ascii_digits(mut out: std.bytes.Bytes, digits: str, zero_cp: u32) {
+    if zero_cp == 0x0030u32 {
+        out.push_str(digits)
+        return
+    }
+    for i in 0u64..digits.len() {
+        let b: u8 = digits.byte(i)
+        if b >= '0' && b <= '9' {
+            let cp: u32 = zero_cp + (b - '0').to_u32()
+            out.push_str(std.text.from_scalar(cp))
+        } else {
+            out.push_byte(b)
+        }
+    }
+}
+
+priv fn active_zero_cp(locale: Locale) -> u32 {
+    let territory: str = locale.territory.clone() ?? ""
+    let syms: NumberSymbols = number_symbols(locale.language, territory)
+    let active_nu: str = syms.default_nu.clone()
+    if locale.u_extension("nu") is .Some(nu) {
+        if numbering_system_zero(nu).is_some() {
+            active_nu = nu
+        }
+    }
+    numbering_system_zero(active_nu) ?? 0x0030u32
+}
+
+priv fn active_hour_cycle(locale: Locale, opts: DateTimeOptions) -> u8 {
+    if opts.hour_cycle is .Some(hc) {
+        return hc.to_code()
+    }
+    if locale.u_extension("hc") is .Some(ext) {
+        if (try HourCycle.parse(ext)) is .Ok(hc) {
+            return hc.to_code()
+        }
+    }
+    let territory: str = locale.territory.clone() ?? ""
+    default_hour_cycle(locale.language, territory)
+}
+
+/// Renders a CLDR date pattern with supplied calendar year/month/day values and optional
+/// localized year or month text overrides (used by both Gregorian and `bintl.calendars`).
+pub fn render_date_pattern(
+    pattern: str,
+    lang: str,
+    zero_cp: u32,
+    year_num: i32,
+    year_override: Option<str>,
+    month_num: u8,
+    month_override: Option<str>,
+    day_num: u8,
+    weekday: u8,
+    standalone_month: bool,
+) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let len: u64 = pattern.len()
+    let i: u64 = 0u64
+    while i < len {
+        let b: u8 = pattern.byte(i)
+        if b == '{' {
+            let end: u64 = i + 1u64
+            while end < len && pattern.byte(end) != '}' {
+                end += 1u64
+            }
+            if end < len {
+                if slice_ascii(pattern, i + 1u64, end) is .Some(tok) {
+                    match tok {
+                        "EEEE" => out.push_str(weekday_name(lang, 1u8, weekday))
+                        "EEE" => out.push_str(weekday_name(lang, 0u8, weekday))
+                        "MMMM" => match month_override {
+                            .Some(mo) => out.push_str(mo)
+                            .None => out.push_str(month_name(lang, 1u8, month_num, standalone_month))
+                        }
+                        "MMM" => match month_override {
+                            .Some(mo) => out.push_str(mo)
+                            .None => out.push_str(month_name(lang, 0u8, month_num, standalone_month))
+                        }
+                        "MM" => push_localized_ascii_digits(mut out, pad2_ascii(month_num), zero_cp)
+                        "M" => push_localized_ascii_digits(mut out, std.text.show<u8>(month_num), zero_cp)
+                        "dd" => push_localized_ascii_digits(mut out, pad2_ascii(day_num), zero_cp)
+                        "d" => push_localized_ascii_digits(mut out, std.text.show<u8>(day_num), zero_cp)
+                        "yy" => match year_override {
+                            .Some(yo) => out.push_str(yo)
+                            .None => {
+                                let (_, rem): (i64, i64) = div_rem_euclid_i64(year_num.to_i64(), 100i64)
+                                push_localized_ascii_digits(mut out, pad2_ascii(rem.to_u8()), zero_cp)
+                            }
+                        }
+                        "y" => match year_override {
+                            .Some(yo) => out.push_str(yo)
+                            .None => push_localized_ascii_digits(mut out, std.text.show<i32>(year_num), zero_cp)
+                        }
+                        _ => {
+                            out.push_byte('{')
+                            out.push_str(tok)
+                            out.push_byte('}')
+                        }
+                    }
+                    i = end + 1u64
+                    continue
+                }
+            }
+        }
+        let d: std.text.Decoded = std.text.decode_char(pattern, i)
+        out.push_str(std.text.from_scalar(d.c))
+        i += d.len
+    }
+    out.to_str() catch { std.Malformed { .. } => pattern.clone() }
+}
+
+priv fn render_time_pattern(pattern: str, lang: str, zero_cp: u32, dt: DateTime) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let len: u64 = pattern.len()
+    let i: u64 = 0u64
+    let h12: u8 = {
+        let m: u8 = dt.hour % 12u8
+        if m == 0u8 { 12u8 } else { m }
+    }
+    let h11: u8 = dt.hour % 12u8
+    while i < len {
+        let b: u8 = pattern.byte(i)
+        if b == '{' {
+            let end: u64 = i + 1u64
+            while end < len && pattern.byte(end) != '}' {
+                end += 1u64
+            }
+            if end < len {
+                if slice_ascii(pattern, i + 1u64, end) is .Some(tok) {
+                    match tok {
+                        "HH" => push_localized_ascii_digits(mut out, pad2_ascii(dt.hour), zero_cp)
+                        "H" => push_localized_ascii_digits(mut out, std.text.show<u8>(dt.hour), zero_cp)
+                        "hh" => push_localized_ascii_digits(mut out, pad2_ascii(h12), zero_cp)
+                        "h" => push_localized_ascii_digits(mut out, std.text.show<u8>(h12), zero_cp)
+                        "K" => push_localized_ascii_digits(mut out, std.text.show<u8>(h11), zero_cp)
+                        "mm" => push_localized_ascii_digits(mut out, pad2_ascii(dt.minute), zero_cp)
+                        "ss" => push_localized_ascii_digits(mut out, pad2_ascii(dt.second), zero_cp)
+                        "a" => out.push_str(day_period(lang, dt.hour >= 12u8))
+                        _ => {
+                            out.push_byte('{')
+                            out.push_str(tok)
+                            out.push_byte('}')
+                        }
+                    }
+                    i = end + 1u64
+                    continue
+                }
+            }
+        }
+        let d: std.text.Decoded = std.text.decode_char(pattern, i)
+        out.push_str(std.text.from_scalar(d.c))
+        i += d.len
+    }
+    out.to_str() catch { std.Malformed { .. } => pattern.clone() }
+}
+
+/// Formats the locale's active numbering system zero codepoint (exported for `bintl.calendars`).
+pub fn locale_zero_cp(locale: Locale) -> u32 {
+    active_zero_cp(locale)
+}
+
+/// Formats dates and times of day for a locale, in its words and order (on the Gregorian
+/// calendar by default, or in the locale's own calendar when `bintl_calendars.NonGregorianCalendars`
+/// is provided).
+pub struct DateTimeFormatter {
+    priv locale: Locale
+    priv options: DateTimeOptions
+    priv hour_cycle_code: u8
+    priv zero_cp: u32
+}
+
+/// Creates a formatter for `locale` showing what `options` asks for.
+pub fn DateTimeFormatter.new(locale: Locale, options: DateTimeOptions) -> DateTimeFormatter fails { IntlError } {
+    if options.date_fields.is_none() && options.time_precision.is_none() {
+        fail .InvalidOptions("date_fields or time_precision must be set")
+    }
+    DateTimeFormatter {
+        locale: locale.clone()
+        options: options
+        hour_cycle_code: active_hour_cycle(locale, options)
+        zero_cp: active_zero_cp(locale)
+    }
+}
+
+/// Formats `value` for the locale using the active `CalendarSystem` service.
+pub fn DateTimeFormatter.format(fmt: DateTimeFormatter, value: DateTime) -> str needs { CalendarSystem } fails { IntlError } {
+    value.validate()?
+    let territory: str = fmt.locale.territory.clone() ?? ""
+    let len_id: u8 = fmt.options.length.to_id()
+    let date_text: Option<str> = match fmt.options.date_fields {
+        .Some(df) => {
+            let cal_hit: Option<str> = CalendarSystem.format_calendar_date(fmt.locale, value, fmt.options)?
+            match cal_hit {
+                .Some(s) => .Some(s)
+                .None => {
+                    let fid: u8 = df.to_id()
+                    let pat: str = date_pattern(fmt.locale.language, territory, len_id, fid)
+                    let wd: u8 = day_of_week(value.year, value.month, value.day)
+                    let standalone: bool = fid == 7u8 || fid == 8u8
+                    .Some(render_date_pattern(
+                        pat,
+                        fmt.locale.language,
+                        fmt.zero_cp,
+                        value.year,
+                        .None,
+                        value.month,
+                        .None,
+                        value.day,
+                        wd,
+                        standalone,
+                    ))
+                }
+            }
+        }
+        .None => .None
+    }
+    let time_text: Option<str> = match fmt.options.time_precision {
+        .Some(tp) => {
+            let pat: str = time_pattern(fmt.locale.language, fmt.hour_cycle_code, tp.to_id())
+            .Some(render_time_pattern(pat, fmt.locale.language, fmt.zero_cp, value))
+        }
+        .None => .None
+    }
+    match date_text {
+        .Some(d) => match time_text {
+            .Some(t) => {
+                let glue: str = datetime_glue(fmt.locale.language, len_id)
+                let with_d: str = glue.replace("{d}", d)
+                with_d.replace("{t}", t)
+            }
+            .None => d
+        }
+        .None => time_text ?? ""
+    }
+}
+
+/// Formats a range of dates and times of day: both ends formatted whole and joined by the
+/// locale's range separator; ends that format identically collapse to one.
+pub struct DateRangeFormatter {
+    priv ends: DateTimeFormatter
+    priv separator: str
+}
+
+/// Creates a range formatter for `locale` showing what `options` asks for at each end.
+pub fn DateRangeFormatter.new(locale: Locale, options: DateTimeOptions) -> DateRangeFormatter fails { IntlError } {
+    DateRangeFormatter {
+        ends: DateTimeFormatter.new(locale, options)?
+        separator: date_range_separator(locale.language)
+    }
+}
+
+/// Formats the range from `start` to `end`.
+pub fn DateRangeFormatter.format(fmt: DateRangeFormatter, start: DateTime, end: DateTime) -> str needs { CalendarSystem } fails { IntlError } {
+    let s_text: str = fmt.ends.format(start)?
+    let e_text: str = fmt.ends.format(end)?
+    if s_text == e_text {
+        s_text
+    } else {
+        "${s_text}${fmt.separator}${e_text}"
+    }
+}

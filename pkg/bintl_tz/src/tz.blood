@@ -1,0 +1,51 @@
+namespace bintl_tz
+
+priv fn div_euclid_i64(a: i64, b: i64) -> i64 {
+    let q: i64 = a / b
+    let r: i64 = a % b
+    if r < 0i64 { q - 1i64 } else { q }
+}
+
+priv fn load_zone(time_zone: str) -> time.TimeZone fails { bintl.IntlError } {
+    let .Some(bytes) = embedded_tzif(time_zone) else {
+        fail .InvalidDateTime("`$time_zone` is no IANA time zone")
+    }
+    time.TimeZone.parse(bytes.view_of()) catch {
+        time.TzError { .. } => fail .InvalidDateTime("`$time_zone` is no valid IANA time zone")
+    }
+}
+
+priv fn wall_from_timestamp(tz: time.TimeZone, ts: std.time.Timestamp) -> bintl.DateTime {
+    let dt: std.time.DateTime = tz.date_time_at(ts)
+    bintl.DateTime {
+        year: dt.date.year
+        month: dt.date.month
+        day: dt.date.day
+        hour: dt.time.hour
+        minute: dt.time.minute
+        second: dt.time.second
+        nanosecond: dt.time.nano
+    }
+}
+
+/// The wall time in the IANA time zone `time_zone` (`"Europe/Zagreb"`) at `instant`, an
+/// RFC 3339 timestamp with its offset (`"2026-11-02T09:30:00Z"` or `"2026-11-02T10:30:00+01:00"`).
+/// Wall times without an offset or `Z`, and unknown time zones, are rejected with
+/// `IntlError.InvalidDateTime`.
+pub fn from_instant(instant: str, time_zone: str) -> bintl.DateTime fails { bintl.IntlError } {
+    let trimmed: str = instant.trim()
+    let ts: std.time.Timestamp = std.time.parse_rfc3339(trimmed) catch {
+        std.Malformed { .. } => fail .InvalidDateTime("`$instant` is no instant")
+    }
+    let tz: time.TimeZone = load_zone(time_zone)?
+    wall_from_timestamp(tz, ts)
+}
+
+/// The wall time in the IANA time zone `time_zone` `millis` milliseconds after
+/// 1970-01-01T00:00:00Z (handles negative timestamps and dates beyond `std.time.Timestamp` range).
+pub fn from_unix_millis_in(millis: i64, time_zone: str) -> bintl.DateTime fails { bintl.IntlError } {
+    let tz: time.TimeZone = load_zone(time_zone)?
+    let unix_secs: i64 = div_euclid_i64(millis, 1000i64)
+    let info: time.ZoneInfo = tz.offset_at(unix_secs)
+    bintl.DateTime.from_unix_millis(millis, info.offset_secs)?
+}

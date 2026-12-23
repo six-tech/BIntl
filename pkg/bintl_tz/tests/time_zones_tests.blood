@@ -1,0 +1,64 @@
+namespace bintl_tz
+
+priv fn assert_wall(value: bintl.DateTime, y: i32, mo: u8, d: u8, h: u8, mi: u8, s: u8) {
+    assert value.year == y
+    assert value.month == mo
+    assert value.day == d
+    assert value.hour == h
+    assert value.minute == mi
+    assert value.second == s
+}
+
+test "an instant takes the zones offset at that instant" {
+    // Zagreb is on CET (UTC+1) in November and on CEST (UTC+2) in July.
+    let winter: bintl.DateTime = from_instant("2026-11-02T09:30:00Z", "Europe/Zagreb")?
+    assert_wall(winter, 2026i32, 11u8, 2u8, 10u8, 30u8, 0u8)
+    let summer: bintl.DateTime = from_instant("2026-07-01T09:30:00Z", "Europe/Zagreb")?
+    assert_wall(summer, 2026i32, 7u8, 1u8, 11u8, 30u8, 0u8)
+    // A day earlier in New York (EST, UTC-5).
+    let new_york: bintl.DateTime = from_instant("2026-11-02T03:00:00Z", "America/New_York")?
+    assert_wall(new_york, 2026i32, 11u8, 1u8, 22u8, 0u8, 0u8)
+}
+
+test "javascripts iso strings and offsets are instants" {
+    let iso: bintl.DateTime = from_instant("2026-11-02T09:30:00.250Z", "UTC")?
+    assert_wall(iso, 2026i32, 11u8, 2u8, 9u8, 30u8, 0u8)
+    assert iso.nanosecond == 250000000u32
+    let offset: bintl.DateTime = from_instant("2026-11-02T10:30:00+01:00", "Asia/Tokyo")?
+    assert_wall(offset, 2026i32, 11u8, 2u8, 18u8, 30u8, 0u8)
+}
+
+test "milliseconds since the epoch are instants too" {
+    let tokyo: bintl.DateTime = from_unix_millis_in(0i64, "Asia/Tokyo")?
+    assert_wall(tokyo, 1970i32, 1u8, 1u8, 9u8, 0u8, 0u8)
+    let zagreb: bintl.DateTime = from_unix_millis_in(1793611800000i64, "Europe/Zagreb")?
+    assert zagreb == from_instant("2026-11-02T09:30:00Z", "Europe/Zagreb")?
+}
+
+test "a zoned instant formats as its wall time" {
+    provide { bintl.GregorianCalendar } {
+        let local: bintl.DateTime = from_instant("2026-11-02T09:30:00Z", "Europe/Zagreb")?
+        let formatter: bintl.DateTimeFormatter = bintl.DateTimeFormatter.new(
+            bintl.parse_locale("hr")?,
+            bintl.DateTimeOptions.time(.Short).with_hour_cycle(.H23),
+        )?
+        assert formatter.format(local)? == "10:30"
+    }
+}
+
+test "a wall time or an unknown zone is refused" {
+    let bad_inputs: [str; 4] = ["2026-11-02T09:30:00", "2026-11-02", "yesterday", ""]
+    for text in bad_inputs {
+        assert (try from_instant(text, "UTC")).is_err()
+    }
+    let err_msg: str = match (try from_instant("2026-11-02T09:30:00Z", "Europe/Atlantis")) {
+        .Err(e) => e.to_str()
+        .Ok(_) => ""
+    }
+    assert err_msg.contains("Europe/Atlantis")
+}
+
+test "tz doctest" {
+    let local: bintl.DateTime = from_instant("2026-11-02T09:30:00Z", "Europe/Zagreb")?
+    assert (local.hour, local.minute) == (10u8, 30u8)
+}
