@@ -471,20 +471,20 @@ pub fn DateTimeOptions.default() -> DateTimeOptions {
 }
 
 /// Returns these options with the clock overridden to `hour_cycle`.
-pub fn DateTimeOptions.with_hour_cycle(move opts: DateTimeOptions, hour_cycle: HourCycle) -> DateTimeOptions {
-    opts.hour_cycle = .Some(hour_cycle)
-    opts
+pub fn DateTimeOptions.with_hour_cycle(move options: DateTimeOptions, hour_cycle: HourCycle) -> DateTimeOptions {
+    options.hour_cycle = .Some(hour_cycle)
+    options
 }
 
 /// Pluggable calendar formatting seam. Core `bintl` provides `GregorianCalendar`;
 /// opt-in `bintl.calendars` provides `NonGregorianCalendars`.
 pub service CalendarSystem default GregorianCalendar {
-    fn format_calendar_date(locale: Locale, dt: DateTime, opts: DateTimeOptions) -> Option<str> fails { IntlError }
+    fn format_calendar_date(locale: Locale, dt: DateTime, options: DateTimeOptions) -> Option<str> fails { IntlError }
 }
 
 /// Default zero-cost Gregorian calendar layer (delegates back to core Gregorian formatting).
 pub layer GregorianCalendar: CalendarSystem {
-    fn format_calendar_date(_locale: Locale, _dt: DateTime, _opts: DateTimeOptions) -> Option<str> fails { IntlError } {
+    fn format_calendar_date(_locale: Locale, _dt: DateTime, _options: DateTimeOptions) -> Option<str> fails { IntlError } {
         .None
     }
 }

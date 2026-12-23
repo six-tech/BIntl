@@ -183,8 +183,8 @@ priv fn active_calendar(locale: bintl.Locale) -> str {
 /// Opt-in CLDR non-Gregorian calendar layer implementing `bintl.CalendarSystem`
 /// (Buddhist, Japanese imperial era, Hebrew, and Persian Solar Hijri).
 pub layer NonGregorianCalendars: bintl.CalendarSystem {
-    fn format_calendar_date(locale: bintl.Locale, dt: bintl.DateTime, opts: bintl.DateTimeOptions) -> Option<str> fails { bintl.IntlError } {
-        let .Some(df) = opts.date_fields else {
+    fn format_calendar_date(locale: bintl.Locale, dt: bintl.DateTime, options: bintl.DateTimeOptions) -> Option<str> fails { bintl.IntlError } {
+        let .Some(df) = options.date_fields else {
             return .None
         }
         let cal: str = active_calendar(locale)
@@ -192,7 +192,7 @@ pub layer NonGregorianCalendars: bintl.CalendarSystem {
             return .None
         }
         let territory: str = locale.territory.clone() ?? ""
-        let len_id: u8 = opts.length.to_id()
+        let len_id: u8 = options.length.to_id()
         let fid: u8 = df.to_id()
         let pat: str = bintl.date_pattern(locale.language, territory, len_id, fid)
         let zero_cp: u32 = bintl.locale_zero_cp(locale)

@@ -87,10 +87,10 @@ pub fn NumberOptions.currency(currency: str) -> NumberOptions {
 }
 
 /// Returns these options with both minimum and maximum fraction digits set to `digits`.
-pub fn NumberOptions.with_fraction_digits(move opts: NumberOptions, digits: u8) -> NumberOptions {
-    opts.minimum_fraction_digits = .Some(digits)
-    opts.maximum_fraction_digits = .Some(digits)
-    opts
+pub fn NumberOptions.with_fraction_digits(move options: NumberOptions, digits: u8) -> NumberOptions {
+    options.minimum_fraction_digits = .Some(digits)
+    options.maximum_fraction_digits = .Some(digits)
+    options
 }
 
 /// An exact signed decimal number preserving trailing fraction zeros (`"1.0"` != `"1"`)
