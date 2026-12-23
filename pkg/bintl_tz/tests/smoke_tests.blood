@@ -1,0 +1,31 @@
+namespace bintl_tz
+
+test "bintl.tz scaffold ready and embedded TZif blobs parse cleanly" {
+    assert scaffold_ready()
+    let zones: [str; 16] = [
+        "UTC", "Etc/UTC", "Europe/Zagreb", "Europe/Berlin", "Europe/Paris",
+        "Europe/Vienna", "Europe/Zurich", "Europe/London", "America/New_York",
+        "America/Chicago", "America/Denver", "America/Los_Angeles", "Asia/Tokyo",
+        "Asia/Shanghai", "Asia/Kolkata", "Australia/Sydney",
+    ]
+    for z in zones {
+        let .Some(bytes) = embedded_tzif(z) else {
+            assert false
+            continue
+        }
+        let tz: time.TimeZone = time.TimeZone.parse(bytes.view_of()) catch {
+            time.TzError { .. } => {
+                assert false
+                time.TimeZone.utc()
+            }
+        }
+        if (z == "Europe/Zagreb") {
+            // 2026-11-02T09:30:00Z -> CET (+3600); 2026-07-01T09:30:00Z -> CEST (+7200)
+            assert tz.offset_at(1793611800i64).offset_secs == 3600i32
+            assert tz.offset_at(1782898200i64).offset_secs == 7200i32
+        }
+        if (z == "Asia/Tokyo") {
+            assert tz.offset_at(0i64).offset_secs == 32400i32
+        }
+    }
+}

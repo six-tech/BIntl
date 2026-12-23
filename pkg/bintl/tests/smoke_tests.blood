@@ -1,0 +1,5 @@
+namespace bintl
+
+test "bintl scaffold ready" {
+    assert scaffold_ready()
+}

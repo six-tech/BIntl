@@ -1,0 +1,11 @@
+/// Opt-in IANA time zone conversion addon for bintl (uses Blood's `time` package).
+Package {
+    name: "bintl.tz"
+    version: "0.1.2"
+    caps: [.Fs]
+    test_caps: [.Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "bintl" }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+    ]
+}

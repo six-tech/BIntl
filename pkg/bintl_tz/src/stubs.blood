@@ -1,0 +1,6 @@
+namespace bintl_tz
+
+/// Temporary Wave 0 marker removed when Wave 2 implements time zones.
+pub fn scaffold_ready() -> bool {
+    bintl.scaffold_ready()
+}

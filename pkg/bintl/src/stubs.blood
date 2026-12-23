@@ -1,0 +1,6 @@
+namespace bintl
+
+/// Temporary Wave 0 marker removed when Waves 1-2 implement core modules.
+pub fn scaffold_ready() -> bool {
+    true
+}

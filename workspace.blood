@@ -1,0 +1,4 @@
+/// BIntl — workspace for pure-Blood CLDR/UCA internationalization libraries.
+Workspace {
+    members: ["pkg/bintl", "pkg/bintl_calendars", "pkg/bintl_tz"]
+}

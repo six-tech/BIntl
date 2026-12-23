@@ -1,0 +1,6 @@
+namespace bintl_calendars
+
+/// Temporary Wave 0 marker removed when Wave 2 implements calendars.
+pub fn scaffold_ready() -> bool {
+    bintl.scaffold_ready()
+}
