@@ -1,0 +1,30 @@
+# BloodyRelease configuration for BIntl.
+# Keeps all 3 workspace members aligned on a single vX.Y.Z tag;
+# existing `.github/workflows/release.yml` publishes GitHub Releases.
+
+[workspace]
+allow_dirty = false
+changelog_update = true
+changelog_path = "CHANGELOG.md"
+dependencies_update = true
+git_tag_name = "v{{ version }}"
+git_tag_enable = false
+git_release_enable = false
+pr_name = "chore: release v{{ version }}"
+pr_labels = ["release"]
+verify_check = true
+verify_lint = true
+verify_test = true
+
+[[package]]
+name = "bintl"
+version_group = "bintl"
+git_tag_enable = true
+
+[[package]]
+name = "bintl.calendars"
+version_group = "bintl"
+
+[[package]]
+name = "bintl.tz"
+version_group = "bintl"

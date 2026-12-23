@@ -63,3 +63,17 @@ Pure-Blood port of [dXn.Intl v0.1.2](https://github.com/dXnSix/dXn.Intl) (CLDR/U
 - Upstream reference: `dXn.Intl v0.1.2` (commit `2f62d6bd`).
 - Every upstream test (63 tests across 12 files + 13 doctests) must pass 100% under `blood test --release --all-reaching`.
 - Never weaken assertions, skip failing cases, or hardcode test answers.
+
+## Releases (BloodyRelease)
+
+`BloodyRelease` is in effect for releases, configured by `bloody-release.toml` (all 3 packages share `version_group = "bintl"` and a single `vX.Y.Z` tag owned by `bintl`; existing `.github/workflows/release.yml` publishes GitHub Releases, so `git_release_enable = false`).
+
+- **Use Conventional Commits** (`feat:`, `fix:`, `perf:`, `feat!:`). **Do not manually bump `package.blood` versions, edit `CHANGELOG.md` release headers, or push `v*.*.*` tags by hand** — let `bloody-release` drive them.
+- **Install CLI:** download `bloody-release-{linux-x86_64,macos-arm64,windows-x86_64.exe}` from https://github.com/six-tech/BloodyRelease/releases/latest (or build from `../BloodyRelease` via `blood build --opt 3 pkg/bloody_cli -o target/bloody-release`).
+- **Standard commands (run from repo root):**
+  - Preview next bump & tags: `bloody-release update --manifest-path workspace.blood --dry-run -o json`
+  - Apply version bumps & `CHANGELOG.md`: `bloody-release update --manifest-path workspace.blood`
+  - Open/update Release PR: `bloody-release release-pr --manifest-path workspace.blood --git-token "$GIT_TOKEN"`
+  - Preview/create release tag (`verify_check`, `verify_lint`, `verify_test` enabled): `bloody-release release --manifest-path workspace.blood --dry-run` (drop `--dry-run` and pass `--git-token "$GIT_TOKEN"` to tag & push)
+  - Explicit version override across all 3 packages: `bloody-release set-version <version> --manifest-path workspace.blood`
+  - Note: a tag pushed with default `GITHUB_TOKEN` will not trigger downstream `.github/workflows/release.yml`; use a PAT or GitHub App token when automating CI tag pushes.
