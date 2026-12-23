@@ -4,6 +4,8 @@
 
 Pure-Blood CLDR/UCA internationalization workspace, ported from `dXn.Intl v0.1.2` (`2f62d6bd`) with zero `unsafe` and zero runtime host capabilities (`caps: []`).
 
+Documentation: https://six-tech.github.io/BIntl/
+
 ## Workspace Packages
 
 | Package | Path | Role |
