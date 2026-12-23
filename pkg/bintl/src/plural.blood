@@ -1,0 +1,511 @@
+namespace bintl
+
+/// Which plural rules: counting things, or ordering them.
+@derive(Copy, Eq)
+pub enum PluralKind {
+    /// "1 day", "2 days".
+    Cardinal
+    /// "1st", "2nd", "3rd", "4th".
+    Ordinal
+}
+
+/// A CLDR plural category.
+@derive(Copy, Eq)
+pub enum PluralCategory {
+    Zero
+    One
+    Two
+    Few
+    Many
+    Other
+}
+
+/// Every plural category, from `zero` to `other`.
+pub fn PluralCategory.all() -> [PluralCategory; 6] {
+    [.Zero, .One, .Two, .Few, .Many, .Other]
+}
+
+/// The category's CLDR keyword: `"zero"`, `"one"`, `"two"`, `"few"`, `"many"` or `"other"`.
+pub fn PluralCategory.as_str(c: PluralCategory) -> str {
+    match c {
+        .Zero => "zero"
+        .One => "one"
+        .Two => "two"
+        .Few => "few"
+        .Many => "many"
+        .Other => "other"
+    }
+}
+
+/// Numeric code matching generated `data_numbers` / `data_units` tables (`Zero=0..Other=5`).
+pub fn PluralCategory.to_code(c: PluralCategory) -> u8 {
+    match c {
+        .Zero => 0u8
+        .One => 1u8
+        .Two => 2u8
+        .Few => 3u8
+        .Many => 4u8
+        .Other => 5u8
+    }
+}
+
+/// Parses a CLDR plural category keyword (`"zero"`, `"one"`, `"two"`, `"few"`, `"many"`, `"other"`).
+pub fn PluralCategory.parse(keyword: str) -> PluralCategory fails { IntlError } {
+    match keyword {
+        "zero" => .Zero
+        "one" => .One
+        "two" => .Two
+        "few" => .Few
+        "many" => .Many
+        "other" => .Other
+        _ => fail .InvalidOptions("`$keyword` is not a plural category")
+    }
+}
+
+impl std.Show for PluralCategory {
+    pub fn show(c: PluralCategory, mut out: str) {
+        out.push(c.as_str())
+    }
+}
+
+@derive(Copy, Eq)
+priv struct Operands {
+    i: u64
+    i_mod_1000000: u64
+    i_is_zero: bool
+    i_is_one: bool
+    i_fits: bool
+    v: u64
+    w: u64
+    f: u64
+    t: u64
+    e: i64
+}
+
+priv fn compute_operands(num: Number) -> Operands {
+    let digits: str = num.raw_digits()
+    let len: u64 = digits.len()
+    let v: u64 = num.scale().to_u64()
+    let int_len: u64 = len - v
+
+    let i_val: u64 = 0u64
+    let i_mod_m: u64 = 0u64
+    let i_is_zero: bool = true
+    let i_fits: bool = true
+    for idx in 0u64..int_len {
+        let d: u64 = (digits.byte(idx) - '0').to_u64()
+        if d != 0u64 { i_is_zero = false }
+        i_mod_m = (i_mod_m * 10u64 + d) % 1000000u64
+        if i_fits {
+            if i_val > 1844674407370955160u64 {
+                i_fits = false
+            } else {
+                i_val = i_val * 10u64 + d
+            }
+        }
+    }
+    let i_is_one: bool = i_fits && i_val == 1u64
+
+    let f_val: u64 = 0u64
+    for idx in int_len..len {
+        let d: u64 = (digits.byte(idx) - '0').to_u64()
+        f_val = f_val * 10u64 + d
+    }
+
+    let frac_end: u64 = len
+    while frac_end > int_len && digits.byte(frac_end - 1u64) == '0' {
+        frac_end -= 1u64
+    }
+    let w: u64 = frac_end - int_len
+    let t_val: u64 = 0u64
+    for idx in int_len..frac_end {
+        let d: u64 = (digits.byte(idx) - '0').to_u64()
+        t_val = t_val * 10u64 + d
+    }
+
+    Operands {
+        i: if i_fits { i_val } else { i_mod_m }
+        i_mod_1000000: i_mod_m
+        i_is_zero: i_is_zero
+        i_is_one: i_is_one
+        i_fits: i_fits
+        v: v
+        w: w
+        f: f_val
+        t: t_val
+        e: num.exponent().to_i64()
+    }
+}
+
+priv fn n_eq(op: Operands, target: u64) -> bool {
+    op.t == 0u64 && op.i_fits && op.i == target
+}
+
+priv fn n_mod10(op: Operands) -> u64 {
+    op.i_mod_1000000 % 10u64
+}
+
+priv fn n_mod100(op: Operands) -> u64 {
+    op.i_mod_1000000 % 100u64
+}
+
+priv fn many_million_rule(op: Operands) -> bool {
+    (op.e == 0i64 && !op.i_is_zero && op.i_mod_1000000 == 0u64 && op.v == 0u64) || op.e > 5i64
+}
+
+priv fn cardinal_rule_id(lang: str, territory: str) -> str {
+    if lang == "pt" && territory == "PT" {
+        return "pt-PT"
+    }
+    match lang {
+        "ja" => "other"
+        "zh" => "other"
+        "ko" => "other"
+        "th" => "other"
+        "vi" => "other"
+        "id" => "other"
+        "ms" => "other"
+        "lo" => "other"
+        "km" => "other"
+        "my" => "other"
+        "bo" => "other"
+        "dz" => "other"
+        "yo" => "other"
+        "en" => "i1_v0"
+        "de" => "i1_v0"
+        "nl" => "i1_v0"
+        "sv" => "i1_v0"
+        "da" => "i1_v0"
+        "fi" => "i1_v0"
+        "et" => "i1_v0"
+        "it" => "i1_v0"
+        "el" => "i1_v0"
+        "ca" => "i1_v0"
+        "gl" => "i1_v0"
+        "sw" => "i1_v0"
+        "ur" => "i1_v0"
+        "yi" => "i1_v0"
+        "sc" => "i1_v0"
+        "scn" => "i1_v0"
+        "vec" => "i1_v0"
+        "nb" => "n1"
+        "nn" => "n1"
+        "no" => "n1"
+        "bg" => "n1"
+        "hu" => "n1"
+        "tr" => "n1"
+        "eu" => "n1"
+        "af" => "n1"
+        "sq" => "n1"
+        "fo" => "n1"
+        "lb" => "n1"
+        "ka" => "n1"
+        "ta" => "n1"
+        "te" => "n1"
+        "kn" => "n1"
+        "ml" => "n1"
+        "mr" => "n1"
+        "ne" => "n1"
+        "or" => "n1"
+        "pa" => "n1"
+        "sd" => "n1"
+        "az" => "n1"
+        "kk" => "n1"
+        "ky" => "n1"
+        "uz" => "n1"
+        "mn" => "n1"
+        "ps" => "n1"
+        "ku" => "n1"
+        "hi" => "hi"
+        "bn" => "hi"
+        "gu" => "hi"
+        "fa" => "hi"
+        "am" => "hi"
+        "zu" => "hi"
+        "fr" => "fr"
+        "es" => "es"
+        "pt" => "pt"
+        "pl" => "pl"
+        "hr" => "bcs"
+        "sr" => "bcs"
+        "bs" => "bcs"
+        "sh" => "bcs"
+        "ru" => "ru"
+        "uk" => "ru"
+        "cs" => "cs"
+        "sk" => "cs"
+        "sl" => "sl"
+        "ar" => "ar"
+        "he" => "he"
+        "iw" => "he"
+        "ro" => "ro"
+        "lt" => "lt"
+        "lv" => "lv"
+        "cy" => "cy"
+        "ga" => "ga"
+        _ => "other"
+    }
+}
+
+priv fn ordinal_rule_id(lang: str) -> str {
+    match lang {
+        "en" => "en"
+        "sv" => "sv"
+        "fr" => "n1"
+        "ro" => "n1"
+        "vi" => "n1"
+        "ga" => "n1"
+        "sq" => "n1"
+        "hy" => "n1"
+        "it" => "it"
+        "hi" => "hi"
+        "bn" => "hi"
+        "gu" => "hi"
+        "mr" => "hi"
+        "ne" => "hi"
+        "pa" => "hi"
+        "cy" => "cy"
+        "hu" => "hu"
+        "uk" => "uk"
+        "ca" => "ca"
+        _ => "other"
+    }
+}
+
+priv fn eval_cardinal(rule: str, op: Operands) -> PluralCategory {
+    let m10: u64 = n_mod10(op)
+    let m100: u64 = n_mod100(op)
+    match rule {
+        "i1_v0" => if op.i_is_one && op.v == 0u64 { .One } else { .Other }
+        "n1" => if n_eq(op, 1u64) { .One } else { .Other }
+        "hi" => if op.i_is_zero || n_eq(op, 1u64) { .One } else { .Other }
+        "fr" => {
+            if op.e == 0i64 && (op.i_is_zero || op.i_is_one) { return .One }
+            if many_million_rule(op) { return .Many }
+            .Other
+        }
+        "es" => {
+            if n_eq(op, 1u64) { return .One }
+            if many_million_rule(op) { return .Many }
+            .Other
+        }
+        "pt" => {
+            if op.i_is_zero || op.i_is_one { return .One }
+            if many_million_rule(op) { return .Many }
+            .Other
+        }
+        "pt-PT" => {
+            if op.i_is_one && op.v == 0u64 { return .One }
+            if many_million_rule(op) { return .Many }
+            .Other
+        }
+        "pl" => {
+            if op.i_is_one && op.v == 0u64 { return .One }
+            if op.v == 0u64 && m10 >= 2u64 && m10 <= 4u64 && !(m100 >= 12u64 && m100 <= 14u64) { return .Few }
+            if op.v == 0u64 && ((!op.i_is_one && m10 <= 1u64) || (m10 >= 5u64 && m10 <= 9u64) || (m100 >= 12u64 && m100 <= 14u64)) { return .Many }
+            .Other
+        }
+        "bcs" => {
+            let f10: u64 = op.f % 10u64
+            let f100: u64 = op.f % 100u64
+            if (op.v == 0u64 && m10 == 1u64 && m100 != 11u64) || (f10 == 1u64 && f100 != 11u64) { return .One }
+            if (op.v == 0u64 && m10 >= 2u64 && m10 <= 4u64 && !(m100 >= 12u64 && m100 <= 14u64))
+                || (f10 >= 2u64 && f10 <= 4u64 && !(f100 >= 12u64 && f100 <= 14u64))
+            {
+                return .Few
+            }
+            .Other
+        }
+        "ru" => {
+            if op.v == 0u64 && m10 == 1u64 && m100 != 11u64 { return .One }
+            if op.v == 0u64 && m10 >= 2u64 && m10 <= 4u64 && !(m100 >= 12u64 && m100 <= 14u64) { return .Few }
+            if op.v == 0u64 && (m10 == 0u64 || (m10 >= 5u64 && m10 <= 9u64) || (m100 >= 11u64 && m100 <= 14u64)) { return .Many }
+            .Other
+        }
+        "cs" => {
+            if op.i_is_one && op.v == 0u64 { return .One }
+            if op.v == 0u64 && op.i_fits && op.i >= 2u64 && op.i <= 4u64 { return .Few }
+            if op.v != 0u64 { return .Many }
+            .Other
+        }
+        "sl" => {
+            if op.v == 0u64 && m100 == 1u64 { return .One }
+            if op.v == 0u64 && m100 == 2u64 { return .Two }
+            if (op.v == 0u64 && (m100 == 3u64 || m100 == 4u64)) || op.v != 0u64 { return .Few }
+            .Other
+        }
+        "ar" => {
+            if n_eq(op, 0u64) { return .Zero }
+            if n_eq(op, 1u64) { return .One }
+            if n_eq(op, 2u64) { return .Two }
+            if op.t == 0u64 && m100 >= 3u64 && m100 <= 10u64 { return .Few }
+            if op.t == 0u64 && m100 >= 11u64 && m100 <= 99u64 { return .Many }
+            .Other
+        }
+        "he" => {
+            if (op.i_is_one && op.v == 0u64) || (op.i_is_zero && op.v != 0u64) { return .One }
+            if op.i_fits && op.i == 2u64 && op.v == 0u64 { return .Two }
+            .Other
+        }
+        "ro" => {
+            if op.i_is_one && op.v == 0u64 { return .One }
+            if op.v != 0u64 || n_eq(op, 0u64) || (!n_eq(op, 1u64) && op.t == 0u64 && m100 >= 1u64 && m100 <= 19u64) { return .Few }
+            .Other
+        }
+        "lt" => {
+            if op.t == 0u64 && m10 == 1u64 && !(m100 >= 11u64 && m100 <= 19u64) { return .One }
+            if op.t == 0u64 && m10 >= 2u64 && m10 <= 9u64 && !(m100 >= 11u64 && m100 <= 19u64) { return .Few }
+            if op.f != 0u64 { return .Many }
+            .Other
+        }
+        "lv" => {
+            let f10: u64 = op.f % 10u64
+            let f100: u64 = op.f % 100u64
+            if (op.t == 0u64 && (m10 == 0u64 || (m100 >= 11u64 && m100 <= 19u64))) || (op.v == 2u64 && f100 >= 11u64 && f100 <= 19u64) { return .Zero }
+            if (op.t == 0u64 && m10 == 1u64 && m100 != 11u64) || (op.v == 2u64 && f10 == 1u64 && f100 != 11u64) || (op.v != 2u64 && f10 == 1u64) { return .One }
+            .Other
+        }
+        "cy" => {
+            if n_eq(op, 0u64) { return .Zero }
+            if n_eq(op, 1u64) { return .One }
+            if n_eq(op, 2u64) { return .Two }
+            if n_eq(op, 3u64) { return .Few }
+            if n_eq(op, 6u64) { return .Many }
+            .Other
+        }
+        "ga" => {
+            if n_eq(op, 1u64) { return .One }
+            if n_eq(op, 2u64) { return .Two }
+            if op.t == 0u64 && op.i_fits && op.i >= 3u64 && op.i <= 6u64 { return .Few }
+            if op.t == 0u64 && op.i_fits && op.i >= 7u64 && op.i <= 10u64 { return .Many }
+            .Other
+        }
+        _ => .Other
+    }
+}
+
+priv fn eval_ordinal(rule: str, op: Operands) -> PluralCategory {
+    let m10: u64 = n_mod10(op)
+    let m100: u64 = n_mod100(op)
+    match rule {
+        "en" => {
+            if op.t == 0u64 && m10 == 1u64 && m100 != 11u64 { return .One }
+            if op.t == 0u64 && m10 == 2u64 && m100 != 12u64 { return .Two }
+            if op.t == 0u64 && m10 == 3u64 && m100 != 13u64 { return .Few }
+            .Other
+        }
+        "sv" => {
+            if op.t == 0u64 && (m10 == 1u64 || m10 == 2u64) && m100 != 11u64 && m100 != 12u64 { .One } else { .Other }
+        }
+        "n1" => if n_eq(op, 1u64) { .One } else { .Other }
+        "it" => {
+            if n_eq(op, 8u64) || n_eq(op, 11u64) || n_eq(op, 80u64) || n_eq(op, 800u64) { .Many } else { .Other }
+        }
+        "hi" => {
+            if n_eq(op, 1u64) { return .One }
+            if n_eq(op, 2u64) || n_eq(op, 3u64) { return .Two }
+            if n_eq(op, 4u64) { return .Few }
+            if n_eq(op, 6u64) { return .Many }
+            .Other
+        }
+        "cy" => {
+            if n_eq(op, 0u64) || n_eq(op, 7u64) || n_eq(op, 8u64) || n_eq(op, 9u64) { return .Zero }
+            if n_eq(op, 1u64) { return .One }
+            if n_eq(op, 2u64) { return .Two }
+            if n_eq(op, 3u64) || n_eq(op, 4u64) { return .Few }
+            if n_eq(op, 5u64) || n_eq(op, 6u64) { return .Many }
+            .Other
+        }
+        "hu" => if n_eq(op, 1u64) || n_eq(op, 5u64) { .One } else { .Other }
+        "uk" => if op.t == 0u64 && m10 == 3u64 && m100 != 13u64 { .Few } else { .Other }
+        "ca" => {
+            if n_eq(op, 1u64) || n_eq(op, 3u64) { return .One }
+            if n_eq(op, 2u64) { return .Two }
+            if n_eq(op, 4u64) { return .Few }
+            .Other
+        }
+        _ => .Other
+    }
+}
+
+priv fn cardinal_categories(rule: str) -> Vec<PluralCategory> {
+    match rule {
+        "ar" => [.Zero, .One, .Two, .Few, .Many, .Other]
+        "cy" => [.Zero, .One, .Two, .Few, .Many, .Other]
+        "ga" => [.One, .Two, .Few, .Many, .Other]
+        "pl" => [.One, .Few, .Many, .Other]
+        "ru" => [.One, .Few, .Many, .Other]
+        "cs" => [.One, .Few, .Many, .Other]
+        "lt" => [.One, .Few, .Many, .Other]
+        "sl" => [.One, .Two, .Few, .Other]
+        "bcs" => [.One, .Few, .Other]
+        "he" => [.One, .Two, .Other]
+        "ro" => [.One, .Few, .Other]
+        "lv" => [.Zero, .One, .Other]
+        "fr" => [.One, .Many, .Other]
+        "es" => [.One, .Many, .Other]
+        "pt" => [.One, .Many, .Other]
+        "pt-PT" => [.One, .Many, .Other]
+        "i1_v0" => [.One, .Other]
+        "n1" => [.One, .Other]
+        "hi" => [.One, .Other]
+        _ => [.Other]
+    }
+}
+
+priv fn ordinal_categories(rule: str) -> Vec<PluralCategory> {
+    match rule {
+        "cy" => [.Zero, .One, .Two, .Few, .Many, .Other]
+        "hi" => [.One, .Two, .Few, .Many, .Other]
+        "en" => [.One, .Two, .Few, .Other]
+        "ca" => [.One, .Two, .Few, .Other]
+        "sv" => [.One, .Other]
+        "n1" => [.One, .Other]
+        "hu" => [.One, .Other]
+        "uk" => [.Few, .Other]
+        "it" => [.Many, .Other]
+        _ => [.Other]
+    }
+}
+
+/// A locale's CLDR plural rules.
+@derive(Eq)
+pub struct PluralRules {
+    priv kind: PluralKind
+    priv rule: str
+}
+
+/// Creates rules of `kind` for `locale`; languages without rules use root (`Other`).
+pub fn PluralRules.new(locale: Locale, kind: PluralKind) -> PluralRules {
+    let territory: str = locale.territory.clone() ?? ""
+    let rule: str = match kind {
+        .Cardinal => cardinal_rule_id(locale.language, territory)
+        .Ordinal => ordinal_rule_id(locale.language)
+    }
+    PluralRules {
+        kind: kind
+        rule: rule
+    }
+}
+
+/// Cardinal or ordinal.
+pub fn PluralRules.kind(rules: PluralRules) -> PluralKind {
+    rules.kind
+}
+
+/// The plural category of `number`, read with its visible fraction digits (`"1.0"` != `"1"`).
+pub fn PluralRules.category(rules: PluralRules, number: Number) -> PluralCategory {
+    let op: Operands = compute_operands(number)
+    match rules.kind {
+        .Cardinal => eval_cardinal(rules.rule, op)
+        .Ordinal => eval_ordinal(rules.rule, op)
+    }
+}
+
+/// The categories the locale's rules use, from `zero` to `other`.
+pub fn PluralRules.categories(rules: PluralRules) -> Vec<PluralCategory> {
+    match rules.kind {
+        .Cardinal => cardinal_categories(rules.rule)
+        .Ordinal => ordinal_categories(rules.rule)
+    }
+}

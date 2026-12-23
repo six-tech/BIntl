@@ -1,0 +1,776 @@
+namespace bintl
+
+/// What a number stands for, which decides the symbols around it.
+@derive(Eq)
+pub enum NumberStyle {
+    /// A plain number: `1,234.5`.
+    Decimal
+    /// A fraction shown as a percentage: `0.25` is `25%`.
+    Percent
+    /// An amount of money in an ISO 4217 currency (`"EUR"`), with its symbol and minor digits.
+    Currency(str)
+}
+
+/// When grouping separators are shown.
+@derive(Copy, Eq)
+pub enum Grouping {
+    /// As the locale does: in most locales from four digits on (`1,234`).
+    Auto
+    /// Never: `1234567`.
+    Never
+    /// Always, even where the locale would leave four digits ungrouped.
+    Always
+    /// Only from five digits on: `1234`, `12,345`.
+    Min2
+}
+
+/// When the sign is shown.
+@derive(Copy, Eq)
+pub enum SignDisplay {
+    /// For negative numbers, negative zero included.
+    Auto
+    /// Never.
+    Never
+    /// For every number, `+` for positive ones and zero.
+    Always
+    /// For every number but zero.
+    ExceptZero
+    /// For negative numbers other than negative zero.
+    Negative
+}
+
+/// How `NumberFormatter` shows numbers; the defaults are ECMA-402's for a decimal number.
+@derive(Eq)
+pub struct NumberOptions {
+    pub style: NumberStyle
+    pub minimum_integer_digits: u8
+    pub minimum_fraction_digits: Option<u8>
+    pub maximum_fraction_digits: Option<u8>
+    pub grouping: Grouping
+    pub sign_display: SignDisplay
+}
+
+/// Default decimal number formatting options.
+pub fn NumberOptions.default() -> NumberOptions {
+    NumberOptions {
+        style: .Decimal
+        minimum_integer_digits: 1u8
+        minimum_fraction_digits: .None
+        maximum_fraction_digits: .None
+        grouping: .Auto
+        sign_display: .Auto
+    }
+}
+
+/// Options for a percentage (`0.25` is `25%`).
+pub fn NumberOptions.percent() -> NumberOptions {
+    NumberOptions {
+        style: .Percent
+        minimum_integer_digits: 1u8
+        minimum_fraction_digits: .None
+        maximum_fraction_digits: .None
+        grouping: .Auto
+        sign_display: .Auto
+    }
+}
+
+/// Options for an amount of money in `currency`, an ISO 4217 code such as `"USD"`.
+pub fn NumberOptions.currency(currency: str) -> NumberOptions {
+    NumberOptions {
+        style: .Currency(currency.clone())
+        minimum_integer_digits: 1u8
+        minimum_fraction_digits: .None
+        maximum_fraction_digits: .None
+        grouping: .Auto
+        sign_display: .Auto
+    }
+}
+
+/// Returns these options with both minimum and maximum fraction digits set to `digits`.
+pub fn NumberOptions.with_fraction_digits(move opts: NumberOptions, digits: u8) -> NumberOptions {
+    opts.minimum_fraction_digits = .Some(digits)
+    opts.maximum_fraction_digits = .Some(digits)
+    opts
+}
+
+/// An exact signed decimal number preserving trailing fraction zeros (`"1.0"` != `"1"`)
+/// and the sign bit of `-0`.
+@derive(Eq)
+pub struct Number {
+    priv negative: bool
+    priv plus_sign: bool
+    priv digits: str
+    priv scale: u16
+    priv exponent: i32
+}
+
+priv fn make_digits_zero() -> str {
+    "0"
+}
+
+priv fn push_zeros(mut out: std.bytes.Bytes, count: u64) {
+    for _ in 0u64..count {
+        out.push_byte('0')
+    }
+}
+
+priv fn trim_leading_zeros_bytes(raw: str, scale: u64) -> str {
+    let len: u64 = raw.len()
+    let min_keep: u64 = scale + 1u64
+    let start: u64 = 0u64
+    while len - start > min_keep && raw.byte(start) == '0' {
+        start += 1u64
+    }
+    if start == 0u64 { return raw.clone() }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len - start)
+    for i in start..len {
+        out.push_byte(raw.byte(i))
+    }
+    out.to_str() catch { std.Malformed { .. } => make_digits_zero() }
+}
+
+priv fn trim_trailing_frac_zeros(raw: str, scale: u64) -> (str, u64) {
+    let end: u64 = raw.len()
+    let s: u64 = scale
+    while s > 0u64 && end > 1u64 && raw.byte(end - 1u64) == '0' {
+        end -= 1u64
+        s -= 1u64
+    }
+    if end == raw.len() { return (raw.clone(), s) }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(end)
+    for i in 0u64..end {
+        out.push_byte(raw.byte(i))
+    }
+    (out.to_str() catch { std.Malformed { .. } => make_digits_zero() }, s)
+}
+
+/// Builds a `Number` from a signed 64-bit integer.
+pub fn Number.from_i64(value: i64) -> Number {
+    if value == std.i64.MIN {
+        return Number {
+            negative: true
+            plus_sign: false
+            digits: "9223372036854775808"
+            scale: 0u16
+            exponent: 0i32
+        }
+    }
+    let neg: bool = value < 0i64
+    let mag: u64 = if neg { (-value).to_u64() } else { value.to_u64() }
+    Number {
+        negative: neg
+        plus_sign: false
+        digits: std.text.show<u64>(mag)
+        scale: 0u16
+        exponent: 0i32
+    }
+}
+
+/// Builds a `Number` from an unsigned 64-bit integer.
+pub fn Number.from_u64(value: u64) -> Number {
+    Number {
+        negative: false
+        plus_sign: false
+        digits: std.text.show<u64>(value)
+        scale: 0u16
+        exponent: 0i32
+    }
+}
+
+/// Builds a `Number` from a signed 32-bit integer.
+pub fn Number.from_i32(value: i32) -> Number {
+    Number.from_i64(value.to_i64())
+}
+
+/// Builds a `Number` from an unsigned 32-bit integer.
+pub fn Number.from_u32(value: u32) -> Number {
+    Number.from_u64(value.to_u64())
+}
+
+priv fn parse_decimal_internal(text: str, trim_float_zeros: bool) -> Number fails { IntlError } {
+    let s: str = text.trim()
+    if s.is_empty() {
+        fail .InvalidNumber(text.clone())
+    }
+    let len: u64 = s.len()
+    let idx: u64 = 0u64
+    let neg: bool = false
+    let plus: bool = false
+    let first: u8 = s.byte(0u64)
+    if first == '-' {
+        neg = true
+        idx = 1u64
+    } else if first == '+' {
+        plus = true
+        idx = 1u64
+    }
+
+    let mant: std.bytes.Bytes = std.bytes.Bytes.new()
+    let int_count: u64 = 0u64
+    while idx < len && std.text.is_ascii_digit(s.byte(idx)) {
+        mant.push_byte(s.byte(idx))
+        int_count += 1u64
+        idx += 1u64
+    }
+    if int_count == 0u64 {
+        fail .InvalidNumber(text.clone())
+    }
+
+    let frac_count: u64 = 0u64
+    if idx < len && s.byte(idx) == '.' {
+        idx += 1u64
+        while idx < len && std.text.is_ascii_digit(s.byte(idx)) {
+            mant.push_byte(s.byte(idx))
+            frac_count += 1u64
+            idx += 1u64
+        }
+        if frac_count == 0u64 {
+            fail .InvalidNumber(text.clone())
+        }
+    }
+
+    let exp_val: i64 = 0i64
+    if idx < len && (s.byte(idx) == 'e' || s.byte(idx) == 'E') {
+        idx += 1u64
+        let exp_neg: bool = false
+        if idx < len && (s.byte(idx) == '+' || s.byte(idx) == '-') {
+            exp_neg = s.byte(idx) == '-'
+            idx += 1u64
+        }
+        let exp_digits: u64 = 0u64
+        while idx < len && std.text.is_ascii_digit(s.byte(idx)) {
+            let d: i64 = (s.byte(idx) - '0').to_i64()
+            if exp_val < 10000i64 {
+                exp_val = exp_val * 10i64 + d
+            }
+            exp_digits += 1u64
+            idx += 1u64
+        }
+        if exp_digits == 0u64 {
+            fail .InvalidNumber(text.clone())
+        }
+        if exp_neg { exp_val = -exp_val }
+    }
+
+    if idx != len {
+        fail .InvalidNumber(text.clone())
+    }
+
+    let raw_mant: str = mant.to_str() catch { std.Malformed { .. } => fail .InvalidNumber(text.clone()) }
+    let digits_str: str = raw_mant
+    let scale_u64: u64 = frac_count
+    let stored_exp: i32 = 0i32
+
+    if exp_val != 0i64 {
+        if exp_val > 400i64 || exp_val < -400i64 {
+            stored_exp = exp_val.to_i32()
+        } else if exp_val > 0i64 {
+            let shift: u64 = exp_val.to_u64()
+            if shift <= scale_u64 {
+                scale_u64 -= shift
+                digits_str = trim_leading_zeros_bytes(digits_str, scale_u64)
+            } else {
+                let extra: u64 = shift - scale_u64
+                let shifted: std.bytes.Bytes = std.bytes.Bytes.with_capacity(digits_str.len() + extra)
+                shifted.push_str(digits_str)
+                push_zeros(mut shifted, extra)
+                scale_u64 = 0u64
+                let shifted_str: str = shifted.to_str() catch { std.Malformed { .. } => fail .InvalidNumber(text.clone()) }
+                digits_str = trim_leading_zeros_bytes(shifted_str, 0u64)
+            }
+        } else {
+            let shift_left: u64 = (-exp_val).to_u64()
+            let new_scale: u64 = scale_u64 + shift_left
+            let cur_len: u64 = digits_str.len()
+            let needed: u64 = if new_scale + 1u64 > cur_len { new_scale + 1u64 - cur_len } else { 0u64 }
+            if needed > 0u64 {
+                let padded: std.bytes.Bytes = std.bytes.Bytes.with_capacity(needed + cur_len)
+                push_zeros(mut padded, needed)
+                padded.push_str(digits_str)
+                digits_str = padded.to_str() catch { std.Malformed { .. } => fail .InvalidNumber(text.clone()) }
+            }
+            scale_u64 = new_scale
+        }
+    }
+
+    if trim_float_zeros {
+        let trimmed: (str, u64) = trim_trailing_frac_zeros(digits_str, scale_u64)
+        digits_str = trimmed.0
+        scale_u64 = trimmed.1
+        digits_str = trim_leading_zeros_bytes(digits_str, scale_u64)
+    }
+
+    if scale_u64 > std.u16.MAX.to_u64() {
+        fail .InvalidNumber(text.clone())
+    }
+
+    Number {
+        negative: neg
+        plus_sign: plus
+        digits: digits_str
+        scale: scale_u64.to_u16()
+        exponent: stored_exp
+    }
+}
+
+/// Parses an exact decimal string (`"-1234.50"`, `"1.0"`, `"1e-3"`), preserving trailing zeros.
+pub fn Number.parse(text: str) -> Number fails { IntlError } {
+    parse_decimal_internal(text, false)?
+}
+
+/// Builds a `Number` from a finite `f64` using shortest round-trip decimal formatting.
+pub fn Number.from_f64(value: f64) -> Number fails { IntlError } {
+    if !std.f64.is_finite(value) {
+        fail .InvalidNumber(std.text.show<f64>(value))
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    push_zeros(mut buf, 64u64)
+    let at: u64 = 0u64
+    let dst: [u8] = buf.slice_mut(0u64, 64u64)
+    std.json.put_f64(mut dst, mut at, value)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(at)
+    let raw_view: [u8] = buf.view_of()
+    out.push_bytes(raw_view[0u64..at])
+    let s: str = out.to_str() catch { std.Malformed { .. } => fail .InvalidNumber(std.text.show<f64>(value)) }
+    parse_decimal_internal(s, true)?
+}
+
+/// Builds a `Number` from a finite `f32` using shortest round-trip decimal formatting.
+pub fn Number.from_f32(value: f32) -> Number fails { IntlError } {
+    if !std.f32.is_finite(value) {
+        fail .InvalidNumber(std.text.show<f32>(value))
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    push_zeros(mut buf, 64u64)
+    let at: u64 = 0u64
+    let dst: [u8] = buf.slice_mut(0u64, 64u64)
+    std.json.put_f32(mut dst, mut at, value)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(at)
+    let raw_view: [u8] = buf.view_of()
+    out.push_bytes(raw_view[0u64..at])
+    let s: str = out.to_str() catch { std.Malformed { .. } => fail .InvalidNumber(std.text.show<f32>(value)) }
+    parse_decimal_internal(s, true)?
+}
+
+/// Whether the number has no visible fraction digits (`"2.0"` returns `false`).
+pub fn Number.is_integer(n: Number) -> bool {
+    n.scale == 0u16
+}
+
+/// Whether every digit of the number is zero (true for both `0` and `-0`).
+pub fn Number.is_zero(n: Number) -> bool {
+    for i in 0u64..n.digits.len() {
+        if n.digits.byte(i) != '0' { return false }
+    }
+    true
+}
+
+/// Whether the number carries a negative sign bit (true for `-0`).
+pub fn Number.is_negative(n: Number) -> bool {
+    n.negative
+}
+
+/// Whether the number carries an explicit positive sign.
+pub fn Number.has_plus_sign(n: Number) -> bool {
+    n.plus_sign
+}
+
+/// Number of visible fraction digits, trailing zeros included (`v`).
+pub fn Number.scale(n: Number) -> u16 {
+    n.scale
+}
+
+/// Compact/scientific exponent associated with this number (`0` for plain decimals).
+pub fn Number.exponent(n: Number) -> i32 {
+    n.exponent
+}
+
+/// Sets the compact/scientific exponent (used by compact notation and MF2 plural rules).
+pub fn Number.with_exponent(move n: Number, exponent: i32) -> Number {
+    n.exponent = exponent
+    n
+}
+
+/// Raw ASCII digit string without decimal point or sign.
+pub fn Number.raw_digits(n: Number) -> str {
+    n.digits.clone()
+}
+
+/// Base-10 magnitude of the most significant non-zero digit (`0` for zero).
+pub fn Number.magnitude(n: Number) -> i32 {
+    let len: u64 = n.digits.len()
+    let int_len: u64 = len - n.scale.to_u64()
+    for i in 0u64..len {
+        if n.digits.byte(i) != '0' {
+            return int_len.to_i32() - 1i32 - i.to_i32() + n.exponent
+        }
+    }
+    0i32
+}
+
+/// The number as plain ASCII text (`"-1234.50"`), not localized.
+pub fn Number.to_str(n: Number) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n.digits.len() + 3u64)
+    if n.negative {
+        out.push_byte('-')
+    } else if n.plus_sign {
+        out.push_byte('+')
+    }
+    let int_len: u64 = n.digits.len() - n.scale.to_u64()
+    for i in 0u64..int_len {
+        out.push_byte(n.digits.byte(i))
+    }
+    if n.scale > 0u16 {
+        out.push_byte('.')
+        for i in int_len..n.digits.len() {
+            out.push_byte(n.digits.byte(i))
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => make_digits_zero() }
+}
+
+impl std.Show for Number {
+    pub fn show(n: Number, mut out: str) {
+        out.push(n.to_str())
+    }
+}
+
+/// The number as the nearest `f64`.
+pub fn Number.to_f64(n: Number) -> f64 {
+    std.num.parse_f64(n.to_str()) catch { std.Malformed { .. } => std.f64.NAN }
+}
+
+/// Multiplies `n` by `10^exp` exactly in base 10.
+pub fn Number.multiply_pow10(mut n: Number, exp: i32) {
+    if exp == 0i32 { return }
+    let scale_u64: u64 = n.scale.to_u64()
+    if exp > 0i32 {
+        let shift: u64 = exp.to_u64()
+        if shift <= scale_u64 {
+            let new_scale: u64 = scale_u64 - shift
+            n.digits = trim_leading_zeros_bytes(n.digits, new_scale)
+            n.scale = new_scale.to_u16()
+        } else {
+            let extra: u64 = shift - scale_u64
+            let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n.digits.len() + extra)
+            out.push_str(n.digits)
+            push_zeros(mut out, extra)
+            let s: str = out.to_str() catch { std.Malformed { .. } => make_digits_zero() }
+            n.digits = trim_leading_zeros_bytes(s, 0u64)
+            n.scale = 0u16
+        }
+    } else {
+        let shift_left: u64 = (-exp).to_u64()
+        let new_scale: u64 = scale_u64 + shift_left
+        let cur_len: u64 = n.digits.len()
+        let needed: u64 = if new_scale + 1u64 > cur_len { new_scale + 1u64 - cur_len } else { 0u64 }
+        if needed > 0u64 {
+            let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(needed + cur_len)
+            push_zeros(mut out, needed)
+            out.push_str(n.digits)
+            n.digits = out.to_str() catch { std.Malformed { .. } => make_digits_zero() }
+        }
+        n.scale = new_scale.to_u16()
+    }
+}
+
+/// Rounds the fraction half away from zero (`HalfExpand`) to at most `max_frac` digits
+/// and pads trailing zeros to at least `min_frac`.
+pub fn round_fraction(mut n: Number, min_frac: u8, max_frac: u8) {
+    let cur_scale: u64 = n.scale.to_u64()
+    let max_s: u64 = max_frac.to_u64()
+    let min_s: u64 = min_frac.to_u64()
+    if cur_scale > max_s {
+        let drop: u64 = cur_scale - max_s
+        let cut: u64 = n.digits.len() - drop
+        let round_up: bool = n.digits.byte(cut) >= '5'
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cut)
+        for i in 0u64..cut {
+            buf.push_byte(n.digits.byte(i))
+        }
+        let carry: bool = round_up
+        if carry {
+            let digits_mut: [u8] = buf.slice_mut(0u64, cut)
+            let pos: u64 = cut
+            while pos > 0u64 && carry {
+                pos -= 1u64
+                let b: u8 = digits_mut[pos]
+                if b == '9' {
+                    digits_mut[pos] = '0'
+                } else {
+                    digits_mut[pos] = b + 1u8
+                    carry = false
+                }
+            }
+        }
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cut + 1u64)
+        if carry { out.push_byte('1') }
+        out.push_bytes(buf.view_of())
+        n.digits = out.to_str() catch { std.Malformed { .. } => make_digits_zero() }
+        n.scale = max_s.to_u16()
+    }
+
+    let trimmed: (str, u64) = trim_trailing_frac_zeros(n.digits, n.scale.to_u64())
+    n.digits = trimmed.0
+    let s: u64 = trimmed.1
+    if s < min_s {
+        let need: u64 = min_s - s
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n.digits.len() + need)
+        out.push_str(n.digits)
+        push_zeros(mut out, need)
+        n.digits = out.to_str() catch { std.Malformed { .. } => make_digits_zero() }
+        s = min_s
+    }
+    n.scale = s.to_u16()
+}
+
+/// Pads the integer part with leading zeros up to `min_int` digits.
+pub fn Number.pad_start(mut n: Number, min_int: u8) {
+    let int_len: u64 = n.digits.len() - n.scale.to_u64()
+    let target: u64 = min_int.to_u64()
+    if int_len < target {
+        let need: u64 = target - int_len
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(need + n.digits.len())
+        push_zeros(mut out, need)
+        out.push_str(n.digits)
+        n.digits = out.to_str() catch { std.Malformed { .. } => make_digits_zero() }
+    }
+}
+
+/// Applies `SignDisplay` rules to `n`'s sign flags.
+pub fn Number.apply_sign_display(mut n: Number, display: SignDisplay) {
+    let zero: bool = n.is_zero()
+    match display {
+        .Auto => { n.plus_sign = false }
+        .Never => {
+            n.negative = false
+            n.plus_sign = false
+        }
+        .Always => {
+            n.plus_sign = !n.negative
+        }
+        .ExceptZero => {
+            if zero {
+                n.negative = false
+                n.plus_sign = false
+            } else {
+                n.plus_sign = !n.negative
+            }
+        }
+        .Negative => {
+            if zero { n.negative = false }
+            n.plus_sign = false
+        }
+    }
+}
+
+/// Computes validated `(min_fraction_digits, max_fraction_digits)` using `default_max`.
+pub fn fraction_digits(minimum: Option<u8>, maximum: Option<u8>, default_max: u8) -> (u8, u8) fails { IntlError } {
+    let min: u8 = minimum ?? 0u8
+    let base_max: u8 = if default_max > min { default_max } else { min }
+    let max: u8 = maximum ?? base_max
+    if min > max {
+        fail .InvalidOptions("minimum fraction digits $min is above the maximum $max")
+    }
+    if max > 100u8 {
+        fail .InvalidOptions("more than 100 digits")
+    }
+    (min, max)
+}
+
+priv fn validate_currency_code(code: str) -> str fails { IntlError } {
+    let trimmed: str = code.trim()
+    if trimmed.len() != 3u64 {
+        fail .InvalidCurrency(code.clone())
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(3u64)
+    for i in 0u64..3u64 {
+        let b: u8 = trimmed.byte(i)
+        if !std.text.is_ascii_alpha(b) {
+            fail .InvalidCurrency(code.clone())
+        }
+        out.push_byte(if b >= 'a' && b <= 'z' { b - 32u8 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => fail .InvalidCurrency(code.clone()) }
+}
+
+priv fn format_digits_with_zero(mut out: std.bytes.Bytes, ascii_digit: u8, zero_cp: u32) {
+    if zero_cp == 0x0030u32 {
+        out.push_byte(ascii_digit)
+    } else {
+        let cp: u32 = zero_cp + (ascii_digit - '0').to_u32()
+        let enc: str = std.text.from_scalar(cp)
+        out.push_str(enc)
+    }
+}
+
+priv fn format_unsigned_core(n: Number, symbols: NumberSymbols, decimal_sep: str, group_sep: str, zero_cp: u32, grouping: Grouping) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let len: u64 = n.digits.len()
+    let scale_u64: u64 = n.scale.to_u64()
+    let int_len: u64 = len - scale_u64
+    let primary: u64 = symbols.primary_group.to_u64()
+    let secondary: u64 = symbols.secondary_group.to_u64()
+    let should_group: bool = match grouping {
+        .Never => false
+        .Always => primary > 0u64 && int_len > primary
+        .Min2 => primary > 0u64 && int_len >= primary + 2u64
+        .Auto => primary > 0u64 && int_len >= primary + symbols.min_grouping_digits.to_u64()
+    }
+    for i in 0u64..int_len {
+        format_digits_with_zero(mut out, n.digits.byte(i), zero_cp)
+        if should_group {
+            let rem_after: u64 = int_len - 1u64 - i
+            if rem_after > 0u64 {
+                if rem_after == primary || (rem_after > primary && secondary > 0u64 && (rem_after - primary) % secondary == 0u64) {
+                    out.push_str(group_sep)
+                }
+            }
+        }
+    }
+    if scale_u64 > 0u64 {
+        out.push_str(decimal_sep)
+        for i in int_len..len {
+            format_digits_with_zero(mut out, n.digits.byte(i), zero_cp)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => n.to_str() }
+}
+
+priv fn apply_pattern(pattern: str, num_str: str, sym_str: str) -> str {
+    let with_n: str = pattern.replace("{n}", num_str)
+    with_n.replace("{s}", sym_str)
+}
+
+/// Formats numbers for a locale: its digits, decimal and grouping separators, and percent and
+/// currency patterns.
+pub struct NumberFormatter {
+    priv options: NumberOptions
+    priv fraction: (u8, u8)
+    priv symbols: NumberSymbols
+    priv decimal_sep: str
+    priv group_sep: str
+    priv zero_cp: u32
+    priv currency_symbol: str
+    priv currency_minor: u8
+}
+
+/// Creates a formatter for `locale` (honoring its `-u-nu-` numbering system extension).
+pub fn NumberFormatter.new(locale: Locale, options: NumberOptions) -> NumberFormatter fails { IntlError } {
+    if options.minimum_integer_digits > 100u8 {
+        fail .InvalidOptions("more than 100 digits")
+    }
+    let default_max: u8 = if options.style is .Percent { 0u8 } else { 3u8 }
+    let frac: (u8, u8) = fraction_digits(options.minimum_fraction_digits, options.maximum_fraction_digits, default_max)?
+    let territory: str = locale.territory.clone() ?? ""
+    let cur_sym: str = ""
+    let cur_minor: u8 = 0u8
+    if options.style is .Currency(code) {
+        let iso: str = validate_currency_code(code)?
+        cur_minor = currency_minor_digits(iso)
+        cur_sym = currency_symbol(locale.language, territory, iso)
+    }
+    let syms: NumberSymbols = number_symbols(locale.language, territory)
+    let active_nu: str = syms.default_nu.clone()
+    if locale.u_extension("nu") is .Some(nu) {
+        if numbering_system_zero(nu).is_some() {
+            active_nu = nu
+        }
+    }
+    let zero_cp: u32 = numbering_system_zero(active_nu) ?? 0x0030u32
+    let dec_sep: str = syms.decimal.clone()
+    let grp_sep: str = syms.group.clone()
+    if active_nu == "latn" && syms.default_nu == "arab" {
+        dec_sep = "."
+        grp_sep = ","
+    } else if active_nu == "arab" && syms.default_nu != "arab" {
+        dec_sep = syms.arab_decimal.clone()
+        grp_sep = syms.arab_group.clone()
+    }
+    NumberFormatter {
+        options: options.clone()
+        fraction: frac
+        symbols: syms
+        decimal_sep: dec_sep
+        group_sep: grp_sep
+        zero_cp: zero_cp
+        currency_symbol: cur_sym
+        currency_minor: cur_minor
+    }
+}
+
+/// The options this formatter was made with.
+pub fn NumberFormatter.options(fmt: NumberFormatter) -> NumberOptions {
+    fmt.options.clone()
+}
+
+/// `number` as the formatter shows it, before localization: scaled for percentages, rounded
+/// half away from zero and padded to fraction/integer digits, with sign display applied.
+pub fn NumberFormatter.resolve(fmt: NumberFormatter, number: Number) -> Number {
+    let value: Number = number.clone()
+    match fmt.options.style {
+        .Percent => {
+            value.multiply_pow10(2i32)
+            round_fraction(mut value, fmt.fraction.0, fmt.fraction.1)
+        }
+        .Currency(_) => {
+            round_fraction(mut value, fmt.currency_minor, fmt.currency_minor)
+        }
+        .Decimal => {
+            round_fraction(mut value, fmt.fraction.0, fmt.fraction.1)
+        }
+    }
+    value.pad_start(fmt.options.minimum_integer_digits)
+    value.apply_sign_display(fmt.options.sign_display)
+    value
+}
+
+/// Formats `number` according to the locale and options.
+pub fn NumberFormatter.format(fmt: NumberFormatter, number: Number) -> str {
+    let value: Number = fmt.resolve(number)
+    let unsigned: str = format_unsigned_core(
+        value,
+        fmt.symbols,
+        fmt.decimal_sep,
+        fmt.group_sep,
+        fmt.zero_cp,
+        fmt.options.grouping,
+    )
+    let sign_str: str = if value.negative {
+        fmt.symbols.minus
+    } else if value.plus_sign {
+        fmt.symbols.plus
+    } else {
+        ""
+    }
+    match fmt.options.style {
+        .Decimal => {
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            out.push_str(sign_str)
+            out.push_str(unsigned)
+            out.to_str() catch { std.Malformed { .. } => unsigned }
+        }
+        .Percent => {
+            let signed: std.bytes.Bytes = std.bytes.Bytes.new()
+            signed.push_str(sign_str)
+            signed.push_str(unsigned)
+            let signed_str: str = signed.to_str() catch { std.Malformed { .. } => unsigned }
+            apply_pattern(fmt.symbols.percent_pattern, signed_str, "")
+        }
+        .Currency(_) => {
+            if value.negative {
+                apply_pattern(fmt.symbols.currency_neg_pattern, unsigned, fmt.currency_symbol)
+            } else {
+                let body: str = apply_pattern(fmt.symbols.currency_pattern, unsigned, fmt.currency_symbol)
+                if value.plus_sign {
+                    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+                    out.push_str(fmt.symbols.plus)
+                    out.push_str(body)
+                    out.to_str() catch { std.Malformed { .. } => body }
+                } else {
+                    body
+                }
+            }
+        }
+    }
+}

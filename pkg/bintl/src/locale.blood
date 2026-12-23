@@ -1,0 +1,464 @@
+namespace bintl
+
+/// The direction a locale's script is written in.
+@derive(Copy, Eq)
+pub enum Direction {
+    /// Left to right, as Latin and Cyrillic.
+    Ltr
+    /// Right to left, as Arabic and Hebrew.
+    Rtl
+}
+
+/// `"ltr"` or `"rtl"`, as HTML's `dir` and CSS's `direction` name them.
+pub fn Direction.as_str(d: Direction) -> str {
+    match d {
+        .Ltr => "ltr"
+        .Rtl => "rtl"
+    }
+}
+
+impl std.Show for Direction {
+    pub fn show(d: Direction, mut out: str) {
+        out.push(d.as_str())
+    }
+}
+
+/// A parsed and canonically cased BCP 47 locale tag with sorted `-u-` extensions.
+@derive(Eq)
+pub struct Locale {
+    pub language: str
+    pub script: Option<str>
+    pub territory: Option<str>
+    pub u_extensions: Vec<(str, str)>
+}
+
+/// Looks up a Unicode `-u-` extension value by canonical lowercase key.
+pub fn Locale.u_extension(loc: Locale, key: str) -> Option<str> {
+    for pair in loc.u_extensions {
+        if pair.0 == key {
+            return .Some(pair.1.clone())
+        }
+    }
+    .None
+}
+
+/// Formats the locale in canonical BCP 47 form.
+pub fn Locale.to_str(loc: Locale) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(loc.language)
+    if loc.script is .Some(sc) {
+        out.push_byte('-')
+        out.push_str(sc)
+    }
+    if loc.territory is .Some(tr) {
+        out.push_byte('-')
+        out.push_str(tr)
+    }
+    if !loc.u_extensions.is_empty() {
+        out.push_str("-u")
+        for pair in loc.u_extensions {
+            out.push_byte('-')
+            out.push_str(pair.0)
+            if !pair.1.is_empty() {
+                out.push_byte('-')
+                out.push_str(pair.1)
+            }
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => loc.language.clone() }
+}
+
+impl std.Show for Locale {
+    pub fn show(loc: Locale, mut out: str) {
+        out.push(loc.to_str())
+    }
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn ascii_upper_byte(b: u8) -> u8 {
+    if b >= 'a' && b <= 'z' { b - 32u8 } else { b }
+}
+
+priv fn all_ascii_alpha(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        if !std.text.is_ascii_alpha(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn all_ascii_digit(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn all_ascii_alnum(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        if !std.text.is_ascii_alnum(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn to_ascii_lower(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        out.push_byte(ascii_lower_byte(s.byte(i)))
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn to_ascii_upper(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        out.push_byte(ascii_upper_byte(s.byte(i)))
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn to_ascii_title(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        out.push_byte(if i == 0u64 { ascii_upper_byte(b) } else { ascii_lower_byte(b) })
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn strip_posix_suffix(s: str) -> str {
+    let cut: u64 = s.len()
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        if b == '.' || b == '@' {
+            cut = i
+            break
+        }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cut)
+    for i in 0u64..cut {
+        let b: u8 = s.byte(i)
+        out.push_byte(if b == '_' { '-' } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn is_valid_variant(sub: str) -> bool {
+    let len: u64 = sub.len()
+    if !all_ascii_alnum(sub) { return false }
+    if len >= 5u64 && len <= 8u64 { return true }
+    len == 4u64 && std.text.is_ascii_digit(sub.byte(0u64))
+}
+
+priv fn is_u_key(sub: str) -> bool {
+    sub.len() == 2u64 && std.text.is_ascii_alnum(sub.byte(0u64)) && std.text.is_ascii_alpha(sub.byte(1u64))
+}
+
+priv fn insert_sorted_u_ext(mut exts: Vec<(str, str)>, key: str, value: str) {
+    for pair in exts {
+        if pair.0 == key { return }
+    }
+    exts.push((key.clone(), value.clone()))
+    // Insertion sort keeps the small extension list canonically ordered by key.
+    let i: u64 = exts.len() - 1u64
+    while i > 0u64 {
+        let cmp: Ordering = std.text.cmp(exts[i - 1u64].0, exts[i].0)
+        if cmp is .Greater {
+            let tmp: (str, str) = std.mem.take(mut exts[i])
+            let prev: (str, str) = std.mem.replace(mut exts[i - 1u64], move tmp)
+            exts[i] = prev
+            i -= 1u64
+        } else {
+            break
+        }
+    }
+}
+
+/// Reads a BCP 47 language tag such as `en-US`, `sr-Latn-RS` or `de-CH-u-nu-latn`.
+///
+/// POSIX-style tags (`en_US`, `pt_BR.UTF-8`, `sr_RS@latin`) are accepted too: underscores
+/// become hyphens and encoding or modifier suffixes are dropped.
+pub fn parse_locale(tag: str) -> Locale fails { IntlError } {
+    let trimmed: str = tag.trim()
+    if trimmed.is_empty() {
+        fail .InvalidLocale(tag.clone())
+    }
+    let normalized: str = strip_posix_suffix(trimmed)
+    if normalized.is_empty() {
+        fail .InvalidLocale(tag.clone())
+    }
+    let parts: Vec<str> = normalized.split("-")
+    if parts.is_empty() {
+        fail .InvalidLocale(tag.clone())
+    }
+    for p in parts {
+        if p.is_empty() || !all_ascii_alnum(p) {
+            fail .InvalidLocale(tag.clone())
+        }
+    }
+
+    let raw_lang: str = parts[0u64]
+    let lang_len: u64 = raw_lang.len()
+    if !all_ascii_alpha(raw_lang) || lang_len < 2u64 || lang_len > 8u64 {
+        fail .InvalidLocale(tag.clone())
+    }
+    let language: str = to_ascii_lower(raw_lang)
+    let idx: u64 = 1u64
+    let n: u64 = parts.len()
+
+    let script: Option<str> = .None
+    if idx < n {
+        let cand: str = parts[idx]
+        if cand.len() == 4u64 && all_ascii_alpha(cand) {
+            script = .Some(to_ascii_title(cand))
+            idx += 1u64
+        }
+    }
+
+    let territory: Option<str> = .None
+    if idx < n {
+        let cand: str = parts[idx]
+        let is_alpha2: bool = cand.len() == 2u64 && all_ascii_alpha(cand)
+        let is_unm49: bool = cand.len() == 3u64 && all_ascii_digit(cand)
+        if is_alpha2 || is_unm49 {
+            territory = .Some(to_ascii_upper(cand))
+            idx += 1u64
+        }
+    }
+
+    while idx < n {
+        let cand: str = parts[idx]
+        if cand.len() == 1u64 { break }
+        if !is_valid_variant(cand) {
+            fail .InvalidLocale(tag.clone())
+        }
+        idx += 1u64
+    }
+
+    let u_extensions: Vec<(str, str)> = []
+    let seen_singletons: Vec<u8> = []
+    while idx < n {
+        let sing_str: str = parts[idx]
+        if sing_str.len() != 1u64 {
+            fail .InvalidLocale(tag.clone())
+        }
+        let sing: u8 = ascii_lower_byte(sing_str.byte(0u64))
+        idx += 1u64
+        if sing == 'x' {
+            let priv_count: u64 = 0u64
+            while idx < n {
+                let p: str = parts[idx]
+                if p.len() > 8u64 {
+                    fail .InvalidLocale(tag.clone())
+                }
+                priv_count += 1u64
+                idx += 1u64
+            }
+            if priv_count == 0u64 {
+                fail .InvalidLocale(tag.clone())
+            }
+            break
+        }
+        if seen_singletons.contains(sing) {
+            fail .InvalidLocale(tag.clone())
+        }
+        seen_singletons.push(sing)
+        if sing == 'u' {
+            let u_items: u64 = 0u64
+            // Skip optional Unicode extension attributes (3..=8 alnum subtags before first key).
+            while idx < n && parts[idx].len() >= 3u64 && parts[idx].len() <= 8u64 {
+                u_items += 1u64
+                idx += 1u64
+            }
+            while idx < n && parts[idx].len() > 1u64 {
+                let key_raw: str = parts[idx]
+                if !is_u_key(key_raw) {
+                    fail .InvalidLocale(tag.clone())
+                }
+                let key: str = to_ascii_lower(key_raw)
+                idx += 1u64
+                let val_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                while idx < n && parts[idx].len() >= 3u64 && parts[idx].len() <= 8u64 {
+                    if !val_buf.is_empty() { val_buf.push_byte('-') }
+                    val_buf.push_str(to_ascii_lower(parts[idx]))
+                    idx += 1u64
+                }
+                let raw_val: str = val_buf.to_str() catch { std.Malformed { .. } => fail .InvalidLocale(tag.clone()) }
+                let val: str = if raw_val == "true" { "" } else { raw_val }
+                insert_sorted_u_ext(mut u_extensions, key, val)
+                u_items += 1u64
+            }
+            if u_items == 0u64 {
+                fail .InvalidLocale(tag.clone())
+            }
+        } else {
+            let ext_count: u64 = 0u64
+            while idx < n && parts[idx].len() > 1u64 {
+                if parts[idx].len() > 8u64 {
+                    fail .InvalidLocale(tag.clone())
+                }
+                ext_count += 1u64
+                idx += 1u64
+            }
+            if ext_count == 0u64 {
+                fail .InvalidLocale(tag.clone())
+            }
+        }
+    }
+
+    Locale {
+        language: language
+        script: script
+        territory: territory
+        u_extensions: u_extensions
+    }
+}
+
+priv fn locale_likely_script(loc: Locale) -> Option<str> {
+    if loc.script.is_some() {
+        return loc.script.clone()
+    }
+    let tr: str = loc.territory.clone() ?? ""
+    likely_script(loc.language, tr)
+}
+
+/// The direction `locale`'s script is written in, from its likely script when the tag names
+/// none (`ar` is written in Arabic script, so right to left). Unknown languages are left to
+/// right.
+pub fn direction(locale: Locale) -> Direction {
+    if locale_likely_script(locale) is .Some(sc) {
+        if is_rtl_script(sc) { return .Rtl }
+    }
+    .Ltr
+}
+
+priv fn opt_str_eq(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .Some(sa) => match b {
+            .Some(sb) => sa == sb
+            .None => false
+        }
+        .None => b.is_none()
+    }
+}
+
+priv fn step_key(lang: str, script: Option<str>, territory: Option<str>) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(lang)
+    if script is .Some(sc) {
+        out.push_byte('-')
+        out.push_str(sc)
+    }
+    if territory is .Some(tr) {
+        out.push_byte('-')
+        out.push_str(tr)
+    }
+    out.to_str() catch { std.Malformed { .. } => lang.clone() }
+}
+
+priv fn parse_parent_triple(tag: str) -> (str, Option<str>, Option<str>) {
+    let parts: Vec<str> = tag.split("-")
+    let lang: str = parts[0u64].clone()
+    let sc: Option<str> = .None
+    let tr: Option<str> = .None
+    if parts.len() >= 2u64 {
+        let p1: str = parts[1u64]
+        if p1.len() == 4u64 && all_ascii_alpha(p1) {
+            sc = .Some(p1.clone())
+            if parts.len() >= 3u64 {
+                tr = .Some(parts[2u64].clone())
+            }
+        } else {
+            tr = .Some(p1.clone())
+        }
+    }
+    (lang, sc, tr)
+}
+
+/// Picks the locale to use from `available` for a user who prefers `requested`, in order.
+///
+/// Each requested locale is tried with CLDR's fallback chain (`de-AT` -> `de`, `zh-TW` ->
+/// `zh-Hant`, ...) before the next one; an available locale matches when its language,
+/// likely script, and (where the step still has one) territory match. At a step without a
+/// territory, an available locale without one is preferred over regional ones. Unicode
+/// `-u-` extensions of the matching requested locale are preserved on the result.
+pub fn negotiate(requested: [Locale], available: [Locale], default: Locale) -> Locale {
+    let scripts: Vec<Option<str>> = Vec.with_capacity<Option<str>>(available.len())
+    for cand in available {
+        scripts.push(locale_likely_script(cand))
+    }
+
+    for wanted in requested {
+        if wanted.language.is_empty() || wanted.language == "und" {
+            continue
+        }
+        let wanted_script: Option<str> = locale_likely_script(wanted)
+        let cur_lang: str = wanted.language.clone()
+        let cur_script: Option<str> = wanted.script.clone()
+        let cur_territory: Option<str> = wanted.territory.clone()
+
+        loop {
+            if cur_lang.is_empty() || cur_lang == "und" {
+                break
+            }
+            let eff_is_cur: bool = cur_script.is_some()
+            let found_idx: Option<u64> = .None
+            for i in 0u64..available.len() {
+                let cand: Locale = available[i]
+                let script_ok: bool = if eff_is_cur {
+                    opt_str_eq(scripts[i], cur_script)
+                } else {
+                    opt_str_eq(scripts[i], wanted_script)
+                }
+                let territory_ok: bool = match cur_territory {
+                    .Some(tr) => match cand.territory {
+                        .Some(ctr) => ctr == tr
+                        .None => false
+                    }
+                    .None => true
+                }
+                if cand.language == cur_lang && script_ok && territory_ok {
+                    if found_idx is .None {
+                        found_idx = .Some(i)
+                        if cur_territory.is_some() || cand.territory.is_none() {
+                            break
+                        }
+                    } else if cur_territory.is_none() && cand.territory.is_none() {
+                        found_idx = .Some(i)
+                        break
+                    }
+                }
+            }
+
+            if found_idx is .Some(idx) {
+                let chosen: Locale = available[idx].clone()
+                chosen.u_extensions = wanted.u_extensions.clone()
+                return chosen
+            }
+
+            let key: str = step_key(cur_lang, cur_script, cur_territory)
+            if parent_locale_override(key) is .Some(parent) {
+                let next: (str, Option<str>, Option<str>) = parse_parent_triple(parent)
+                cur_lang = next.0
+                cur_script = next.1
+                cur_territory = next.2
+            } else if cur_territory.is_some() {
+                cur_territory = .None
+            } else if cur_script.is_some() {
+                if cur_lang == "zh" {
+                    break
+                }
+                cur_script = .None
+            } else {
+                break
+            }
+        }
+    }
+
+    default.clone()
+}

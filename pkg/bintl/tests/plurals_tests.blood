@@ -1,0 +1,95 @@
+namespace bintl
+
+priv fn cardinal(tag: str) -> PluralRules fails { IntlError } {
+    PluralRules.new(parse_locale(tag)?, .Cardinal)
+}
+
+test "english counts one and other" {
+    let en: PluralRules = cardinal("en")?
+    assert en.category(Number.from_i64(1i64)) == .One
+    assert en.category(Number.from_i64(0i64)) == .Other
+    assert en.category(Number.from_i64(2i64)) == .Other
+    // Visible fraction digits count: "1.0 items".
+    assert en.category(Number.parse("1.0")?) == .Other
+}
+
+test "slavic languages have few and many" {
+    let pl: PluralRules = cardinal("pl")?
+    assert pl.category(Number.from_i64(1i64)) == .One
+    assert pl.category(Number.from_i64(2i64)) == .Few
+    assert pl.category(Number.from_i64(5i64)) == .Many
+    assert pl.category(Number.from_i64(22i64)) == .Few
+    assert pl.category(Number.from_i64(12i64)) == .Many
+
+    let hr: PluralRules = cardinal("hr")?
+    assert hr.category(Number.from_i64(21i64)) == .One
+    assert hr.category(Number.from_i64(23i64)) == .Few
+    assert hr.category(Number.from_i64(25i64)) == .Other
+    assert hr.category(Number.parse("0.1")?) == .One
+
+    let ru: PluralRules = cardinal("ru")?
+    assert ru.category(Number.from_i64(11i64)) == .Many
+    assert ru.category(Number.parse("1.5")?) == .Other
+}
+
+test "arabic uses all six" {
+    let ar: PluralRules = cardinal("ar")?
+    assert ar.category(Number.from_i64(0i64)) == .Zero
+    assert ar.category(Number.from_i64(1i64)) == .One
+    assert ar.category(Number.from_i64(2i64)) == .Two
+    assert ar.category(Number.from_i64(3i64)) == .Few
+    assert ar.category(Number.from_i64(11i64)) == .Many
+    assert ar.category(Number.from_i64(100i64)) == .Other
+    assert ar.categories().len() == 6u64
+}
+
+test "languages without plurals are other" {
+    let ja: PluralRules = cardinal("ja")?
+    assert ja.category(Number.from_i64(1i64)) == .Other
+    let cats: Vec<PluralCategory> = ja.categories()
+    assert cats.len() == 1u64
+    assert cats[0u64] == .Other
+}
+
+test "regional and unknown tags fall back" {
+    assert cardinal("pt-PT")?.category(Number.from_i64(0i64)) == .Other
+    assert cardinal("pt-BR")?.category(Number.from_i64(0i64)) == .One
+    assert cardinal("de-AT")?.category(Number.from_i64(1i64)) == .One
+    // No rules for this language: the root's.
+    assert cardinal("tlh")?.category(Number.from_i64(1i64)) == .Other
+}
+
+test "ordinals" {
+    let en: PluralRules = PluralRules.new(parse_locale("en")?, .Ordinal)
+    assert en.kind() == .Ordinal
+    assert en.category(Number.from_i64(1i64)) == .One
+    assert en.category(Number.from_i64(2i64)) == .Two
+    assert en.category(Number.from_i64(3i64)) == .Few
+    assert en.category(Number.from_i64(4i64)) == .Other
+    assert en.category(Number.from_i64(11i64)) == .Other
+    assert en.category(Number.from_i64(21i64)) == .One
+}
+
+test "category keywords round trip" {
+    let all: [PluralCategory; 6] = PluralCategory.all()
+    for i in 0u64..6u64 {
+        let cat: PluralCategory = all[i]
+        assert PluralCategory.parse(cat.as_str())? == cat
+        assert std.text.show<PluralCategory>(cat) == cat.as_str()
+    }
+    assert (try PluralCategory.parse("several")).is_err()
+}
+
+test "plural rules doctest" {
+    let pl: PluralRules = PluralRules.new(parse_locale("pl")?, .Cardinal)
+    assert pl.category(Number.from_i64(1i64)) == .One
+    assert pl.category(Number.from_i64(3i64)) == .Few
+    assert pl.category(Number.from_i64(5i64)) == .Many
+    assert pl.category(Number.parse("1.5")?) == .Other
+
+    let en: PluralRules = PluralRules.new(parse_locale("en")?, .Ordinal)
+    assert en.category(Number.from_i64(22i64)) == .Two
+
+    let hr: PluralRules = PluralRules.new(parse_locale("hr")?, .Cardinal)
+    assert hr.category(Number.from_i64(23i64)) == .Few
+}

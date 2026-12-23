@@ -1,0 +1,36 @@
+namespace bintl
+
+/// What went wrong making a formatter or reading a value.
+@derive(Eq)
+pub enum IntlError {
+    /// The text is not a BCP 47 language tag.
+    InvalidLocale(str)
+    /// The text or float is not a number a formatter can take (NaN, an infinity, malformed text).
+    InvalidNumber(str)
+    /// Options that do not go together, such as a minimum above a maximum.
+    InvalidOptions(str)
+    /// A date or time of day outside the calendar, such as February 30th or 25:00.
+    InvalidDateTime(str)
+    /// Not a three-letter ISO 4217 currency code.
+    InvalidCurrency(str)
+    /// The locale data for a formatter could not be loaded.
+    Data(str)
+}
+
+impl std.Show for IntlError {
+    pub fn show(e: IntlError, mut out: str) {
+        match e {
+            .InvalidLocale(tag) => out.push("`$tag` is not a valid language tag")
+            .InvalidNumber(text) => out.push("`$text` is not a number that can be formatted")
+            .InvalidOptions(reason) => out.push("invalid options: $reason")
+            .InvalidDateTime(reason) => out.push("invalid date or time: $reason")
+            .InvalidCurrency(code) => out.push("`$code` is not an ISO 4217 currency code")
+            .Data(reason) => out.push("locale data: $reason")
+        }
+    }
+}
+
+/// Formats this error as a human-readable message.
+pub fn IntlError.to_str(e: IntlError) -> str {
+    std.text.show<IntlError>(e)
+}

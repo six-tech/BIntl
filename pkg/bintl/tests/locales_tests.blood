@@ -1,0 +1,81 @@
+namespace bintl
+
+priv fn parse_list(tags: [str]) -> Vec<Locale> fails { IntlError } {
+    let out: Vec<Locale> = []
+    for tag in tags {
+        out.push(parse_locale(tag)?)
+    }
+    out
+}
+
+priv fn negotiate_tag(requested: [str], available: [Locale], default_loc: Locale) -> str fails { IntlError } {
+    let req: Vec<Locale> = parse_list(requested)?
+    negotiate(req.view_of(), available, default_loc).to_str()
+}
+
+test "reads bcp47 and posix tags" {
+    let en_us: Locale = parse_locale("en-US")?
+    assert en_us.to_str() == "en-US"
+    let pt_br: Locale = parse_locale("pt_BR.UTF-8")?
+    assert pt_br.to_str() == "pt-BR"
+    let sr_rs: Locale = parse_locale("sr_RS@latin")?
+    assert sr_rs.to_str() == "sr-RS"
+    assert (try parse_locale("not a tag")).is_err()
+}
+
+test "negotiation walks each requested locale before the next" {
+    let available: Vec<Locale> = parse_list(["en", "de", "fr-CA", "zh-Hant"])?
+    let default_loc: Locale = parse_locale("en")?
+    assert negotiate_tag(["de-AT", "fr"], available.view_of(), default_loc)? == "de"
+    assert negotiate_tag(["fr-CA"], available.view_of(), default_loc)? == "fr-CA"
+    // Another territory of the same language beats the default.
+    assert negotiate_tag(["it", "fr-FR"], available.view_of(), default_loc)? == "fr-CA"
+    assert negotiate_tag(["zh-TW"], available.view_of(), default_loc)? == "zh-Hant"
+    assert negotiate_tag(["zh-CN"], available.view_of(), default_loc)? == "en"
+    let regional: Vec<Locale> = parse_list(["pt-PT", "pt"])?
+    assert negotiate_tag(["pt-BR"], regional.view_of(), default_loc)? == "pt"
+    assert negotiate_tag([], available.view_of(), default_loc)? == "en"
+    // A user's preferences stay on the answer.
+    assert negotiate_tag(["de-CH-u-hc-h12"], available.view_of(), default_loc)? == "de-u-hc-h12"
+}
+
+test "scripts must match" {
+    let available: Vec<Locale> = parse_list(["sr", "en"])?
+    let default_loc: Locale = parse_locale("en")?
+    assert negotiate_tag(["sr-Latn"], available.view_of(), default_loc)? == "en"
+    assert negotiate_tag(["sr-Cyrl-RS"], available.view_of(), default_loc)? == "sr"
+}
+
+test "directions" {
+    assert direction(parse_locale("ar")?) == .Rtl
+    assert direction(parse_locale("he-IL")?) == .Rtl
+    assert direction(parse_locale("en")?) == .Ltr
+    assert direction(parse_locale("az-Arab")?) == .Rtl
+    assert Direction.Rtl.as_str() == "rtl"
+    assert Direction.Ltr.as_str() == "ltr"
+}
+
+test "locale doctest and canonical u extensions" {
+    let available: Vec<Locale> = parse_list(["en", "de", "hr"])?
+    let chosen: Locale = negotiate([parse_locale("de-AT")?], available.view_of(), available[0u64])
+    assert chosen.to_str() == "de"
+
+    let ext: Locale = parse_locale("de-CH-u-nu-latn-hc-h23")?
+    assert ext.to_str() == "de-CH-u-hc-h23-nu-latn"
+    assert ext.u_extension("hc") == .Some("h23")
+    assert ext.u_extension("nu") == .Some("latn")
+    assert ext.u_extension("ca") == .None
+
+    let bool_ext: Locale = parse_locale("en-u-kn-true")?
+    assert bool_ext.to_str() == "en-u-kn"
+    assert (try parse_locale("")).is_err()
+    assert (try parse_locale("en-")).is_err()
+    assert (try parse_locale("en-u")).is_err()
+}
+
+test "intl error show formatting" {
+    let err: IntlError = .InvalidLocale("bad tag")
+    assert err.to_str() == "`bad tag` is not a valid language tag"
+    let cur: IntlError = .InvalidCurrency("EURO")
+    assert cur.to_str() == "`EURO` is not an ISO 4217 currency code"
+}
