@@ -1,0 +1,964 @@
+namespace bintl_ecma402
+
+// ---------------------------------------------------------------------------
+// End-to-end 5-package differential parity suite (REQ-21)
+//
+// Wires ALL 5 packages together:
+//   - `bintl` (core)
+//   - `bintl_calendars.NonGregorianCalendars`
+//   - `bintl_tz_full.TimeZoneProvider.IanaFull`
+//   - `bintl_locales_full.LocaleDataProvider.Full`
+//   - `bintl_ecma402`
+//
+// Golden expectations are cross-verified against live Node 24 V8 `Intl.*`
+// and legacy JS Intl format reference vectors across all 10 ECMA-402 APIs.
+// All `priv` helpers and test titles carry the `diff_` prefix.
+// ---------------------------------------------------------------------------
+
+priv fn diff_loc(tag: str) -> bintl.Locale {
+    bintl.parse_locale(tag) ?? bintl.Locale {
+        language: "en"
+        script: .None
+        territory: .Some("US")
+        u_extensions: []
+    }
+}
+
+priv fn diff_parts_sig(parts: [FormatPart]) -> str {
+    let out: str = ""
+    for i in 0u64..parts.len() {
+        if i > 0u64 { out.push("|") }
+        let p: FormatPart = parts[i]
+        out.push(p.kind.as_str())
+        out.push(":")
+        out.push(p.value)
+        if p.unit is .Some(u) {
+            out.push("[u=")
+            out.push(u)
+            out.push("]")
+        }
+        if p.source is .Some(s) {
+            out.push("[s=")
+            out.push(s.as_str())
+            out.push("]")
+        }
+    }
+    out
+}
+
+priv fn diff_nf(tag: str, x: f64, opts: EcmaNumberOptions) -> str needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    let nf: EcmaNumberFormat = EcmaNumberFormat.new(diff_loc(tag), opts)?
+    let parts: Vec<FormatPart> = nf.format_to_parts_f64(x)
+    let text: str = nf.format_f64(x)
+    assert text == parts_to_str(parts)
+    text
+}
+
+priv fn diff_dtf(tag: str, ms: f64, opts: EcmaDateTimeOptions) -> str needs { bintl.CalendarSystem, bintl.LocaleDataProvider, bintl.TimeZoneProvider } fails { bintl.IntlError } {
+    let dtf: EcmaDateTimeFormat = EcmaDateTimeFormat.new(diff_loc(tag), opts)?
+    let parts: Vec<FormatPart> = dtf.format_to_parts(ms)?
+    let text: str = dtf.format(ms)?
+    assert text == parts_to_str(parts)
+    text
+}
+
+priv fn diff_has_part(parts: [FormatPart], kind: PartKind, value: str) -> bool {
+    for p in parts {
+        if p.kind == kind && p.value == value { return true }
+    }
+    false
+}
+
+priv fn diff_has_part_kind(parts: [FormatPart], kind: PartKind) -> bool {
+    for p in parts {
+        if p.kind == kind { return true }
+    }
+    false
+}
+
+priv fn diff_sorted(words: [str], tag: str, opts: CollatorOptions) -> Vec<str> {
+    let c: Collator = Collator.new(diff_loc(tag), opts)
+    let out: Vec<str> = []
+    for w in words {
+        out.push(w.clone())
+    }
+    c.sort(mut out)
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 1. NumberFormat — V8 & legacy JS Intl differential parity (full 5-package wiring)
+// ---------------------------------------------------------------------------
+
+test "diff_number_format_notation_rounding_and_grouping" {
+    provide {
+        bintl_calendars.NonGregorianCalendars,
+        bintl_tz_full.TimeZoneProvider.IanaFull,
+        bintl_locales_full.LocaleDataProvider.Full,
+    } {
+        // Compact, scientific, engineering (V8 Node 24 golden)
+        assert diff_nf("en-US", 1234567.0, EcmaNumberOptions { notation: .Compact, compact_display: .Short })? == "1.2M"
+        assert diff_nf("en-US", 1234567.0, EcmaNumberOptions { notation: .Compact, compact_display: .Long })? == "1.2 million"
+        assert diff_nf("en-US", 1234.5, EcmaNumberOptions { notation: .Scientific })? == "1.235E3"
+        assert diff_nf("en-US", 1234.5, EcmaNumberOptions { notation: .Engineering })? == "1.235E3"
+        assert diff_nf("en-US", 12345.0, EcmaNumberOptions { notation: .Engineering })? == "12.345E3"
+
+        // All 9 ECMA-402 rounding modes on 2.5, -2.5, 1.5, -1.5 (V8 Node 24 golden)
+        assert diff_nf("en-US", 2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .Ceil })? == "3"
+        assert diff_nf("en-US", -2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .Ceil })? == "-2"
+        assert diff_nf("en-US", 2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .Floor })? == "2"
+        assert diff_nf("en-US", -2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .Floor })? == "-3"
+        assert diff_nf("en-US", 2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .Expand })? == "3"
+        assert diff_nf("en-US", -2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .Expand })? == "-3"
+        assert diff_nf("en-US", 2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .Trunc })? == "2"
+        assert diff_nf("en-US", -2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .Trunc })? == "-2"
+        assert diff_nf("en-US", 2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .HalfCeil })? == "3"
+        assert diff_nf("en-US", -2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .HalfCeil })? == "-2"
+        assert diff_nf("en-US", 2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .HalfFloor })? == "2"
+        assert diff_nf("en-US", -2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .HalfFloor })? == "-3"
+        assert diff_nf("en-US", 2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .HalfExpand })? == "3"
+        assert diff_nf("en-US", -2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .HalfExpand })? == "-3"
+        assert diff_nf("en-US", 2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .HalfTrunc })? == "2"
+        assert diff_nf("en-US", -2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .HalfTrunc })? == "-2"
+        assert diff_nf("en-US", 2.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .HalfEven })? == "2"
+        assert diff_nf("en-US", 1.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .HalfEven })? == "2"
+        assert diff_nf("en-US", -1.5, EcmaNumberOptions { maximum_fraction_digits: .Some(0u8), rounding_mode: .HalfEven })? == "-2"
+
+        // roundingIncrement, roundingPriority, stripIfInteger (V8 Node 24 golden)
+        assert diff_nf("en-US", 1.23, EcmaNumberOptions { minimum_fraction_digits: .Some(2u8), maximum_fraction_digits: .Some(2u8), rounding_increment: 5u16 })? == "1.25"
+        assert diff_nf("en-US", 1.28, EcmaNumberOptions { minimum_fraction_digits: .Some(2u8), maximum_fraction_digits: .Some(2u8), rounding_increment: 5u16 })? == "1.30"
+        assert diff_nf("en-US", 1.234, EcmaNumberOptions { maximum_fraction_digits: .Some(2u8), maximum_significant_digits: .Some(2u8), rounding_priority: .MorePrecision })? == "1.23"
+        assert diff_nf("en-US", 1.234, EcmaNumberOptions { maximum_fraction_digits: .Some(2u8), maximum_significant_digits: .Some(2u8), rounding_priority: .LessPrecision })? == "1.2"
+        assert diff_nf("en-US", 12.0, EcmaNumberOptions { minimum_fraction_digits: .Some(2u8), maximum_fraction_digits: .Some(2u8), trailing_zero_display: .StripIfInteger })? == "12"
+        assert diff_nf("en-US", 12.5, EcmaNumberOptions { minimum_fraction_digits: .Some(2u8), maximum_fraction_digits: .Some(2u8), trailing_zero_display: .StripIfInteger })? == "12.50"
+
+        // Grouping modes + Indian 3,2,2 + regional locales via LocaleDataProvider.Full (V8 Node 24 golden)
+        assert diff_nf("en-IN", 1234567.89, EcmaNumberOptions.default())? == "12,34,567.89"
+        assert diff_nf("de-CH", 1234567.89, EcmaNumberOptions.default())? == "1\u{2019}234\u{2019}567.89"
+        assert diff_nf("fr-CA", 1234567.89, EcmaNumberOptions.default())? == "1\u{00a0}234\u{00a0}567,89"
+        assert diff_nf("en-US", 1000.0, EcmaNumberOptions { use_grouping: .Some(.Min2) })? == "1000"
+        assert diff_nf("en-US", 10000.0, EcmaNumberOptions { use_grouping: .Some(.Min2) })? == "10,000"
+        assert diff_nf("en-US", 1000.0, EcmaNumberOptions { use_grouping: .Some(.Always) })? == "1,000"
+        assert diff_nf("en-US", 12345.0, EcmaNumberOptions { use_grouping: .Some(.False) })? == "12345"
+
+        // signDisplay: exceptZero + arbitrary-precision BigInt decimal string (V8 Node 24 golden)
+        let nf_ez: EcmaNumberFormat = EcmaNumberFormat.new(diff_loc("en-US"), EcmaNumberOptions { sign_display: .ExceptZero })?
+        assert nf_ez.format_f64(0.0) == "0"
+        assert nf_ez.format_f64(-0.0) == "0"
+        assert nf_ez.format_f64(5.0) == "+5"
+        assert nf_ez.format_f64(-5.0) == "-5"
+
+        let nf_big: EcmaNumberFormat = EcmaNumberFormat.new(diff_loc("en-US"), EcmaNumberOptions.default())?
+        assert nf_big.format_str("123456789012345678901234567890")? == "123,456,789,012,345,678,901,234,567,890"
+    }
+}
+
+test "diff_number_format_currency" {
+    provide {
+        bintl_calendars.NonGregorianCalendars,
+        bintl_tz_full.TimeZoneProvider.IanaFull,
+        bintl_locales_full.LocaleDataProvider.Full,
+    } {
+        // Currency display (symbol, narrowSymbol, code, name) + accounting + regional locales (V8 Node 24 golden)
+        assert diff_nf("en-US", -1234.56, EcmaNumberOptions { style: .Currency, currency: .Some("USD"), currency_sign: .Accounting })? == "($$1,234.56)"
+        assert diff_nf("en-US", 1234.56, EcmaNumberOptions { style: .Currency, currency: .Some("USD"), currency_display: .Code })? == "USD\u{00a0}1,234.56"
+        assert diff_nf("en-US", 1234.56, EcmaNumberOptions { style: .Currency, currency: .Some("USD"), currency_display: .Name })? == "1,234.56 US dollars"
+        assert diff_nf("en-US", 42.5, EcmaNumberOptions { style: .Currency, currency: .Some("CAD"), currency_display: .NarrowSymbol })? == "$$42.50"
+        assert diff_nf("en-US", 42.5, EcmaNumberOptions { style: .Currency, currency: .Some("CAD"), currency_display: .Symbol })? == "CA$$42.50"
+        assert diff_nf("de-DE", 1234.56, EcmaNumberOptions { style: .Currency, currency: .Some("EUR") })? == "1.234,56\u{00a0}€"
+        assert diff_nf("pt-BR", 1234.5, EcmaNumberOptions { style: .Currency, currency: .Some("BRL") })? == "R$$\u{00a0}1.234,50"
+        assert diff_nf("es-MX", 1234.5, EcmaNumberOptions { style: .Currency, currency: .Some("MXN") })? == "$$1,234.50"
+    }
+}
+
+test "diff_number_format_units_numsys_and_parts" {
+    provide {
+        bintl_calendars.NonGregorianCalendars,
+        bintl_tz_full.TimeZoneProvider.IanaFull,
+        bintl_locales_full.LocaleDataProvider.Full,
+    } {
+        // Units union (CLDR + dXn.Intl: speed, temperature, digital, angle, percent, length)
+        assert diff_nf("en-US", 88.0, EcmaNumberOptions { style: .Unit, unit: .Some("kilometer-per-hour"), unit_display: .Short })? == "88 km/h"
+        assert diff_nf("en-US", 21.0, EcmaNumberOptions { style: .Unit, unit: .Some("celsius"), unit_display: .Short })? == "21°C"
+        assert diff_nf("en-US", 512.0, EcmaNumberOptions { style: .Unit, unit: .Some("megabyte"), unit_display: .Short })? == "512 MB"
+        assert diff_nf("en-US", 90.0, EcmaNumberOptions { style: .Unit, unit: .Some("degree"), unit_display: .Narrow })? == "90°"
+        assert diff_nf("en-US", 45.0, EcmaNumberOptions { style: .Unit, unit: .Some("percent"), unit_display: .Short })? == "45%"
+        assert diff_nf("fr-FR", 5.0, EcmaNumberOptions { style: .Unit, unit: .Some("kilometer"), unit_display: .Long })? == "5\u{00a0}kilomètres"
+
+        // Numbering systems: arab, arabext, hanidec (V8 Node 24 golden)
+        assert diff_nf("ar-EG", 1234.5, EcmaNumberOptions { numbering_system: .Some("arab") })? == "\u{0661}\u{066c}\u{0662}\u{0663}\u{0664}\u{066b}\u{0665}"
+        assert diff_nf("fa-IR", 1234.5, EcmaNumberOptions { numbering_system: .Some("arabext") })? == "\u{06f1}\u{066c}\u{06f2}\u{06f3}\u{06f4}\u{066b}\u{06f5}"
+        assert diff_nf("zh-CN", 2026.0, EcmaNumberOptions { numbering_system: .Some("hanidec") })? == "\u{4e8c},\u{3007}\u{4e8c}\u{516d}"
+
+        // formatToParts & formatRangeToParts (V8 Node 24 golden)
+        let nf_usd: EcmaNumberFormat = EcmaNumberFormat.new(diff_loc("en-US"), EcmaNumberOptions { style: .Currency, currency: .Some("USD") })?
+        assert diff_parts_sig(nf_usd.format_to_parts_f64(-1234.5))
+            == "minusSign:-|currency:$$|integer:1|group:,|integer:234|decimal:.|fraction:50"
+
+        let range_parts: Vec<FormatPart> = nf_usd.format_range_to_parts_f64(3.0, 5.0)?
+        assert diff_parts_sig(range_parts)
+            == "currency:$$[s=startRange]|integer:3[s=startRange]|decimal:.[s=startRange]|fraction:00[s=startRange]|literal: \u{2013} [s=shared]|currency:$$[s=endRange]|integer:5[s=endRange]|decimal:.[s=endRange]|fraction:00[s=endRange]"
+
+        let nf_int: EcmaNumberFormat = EcmaNumberFormat.new(diff_loc("en-US"), EcmaNumberOptions { maximum_fraction_digits: .Some(0u8) })?
+        assert diff_parts_sig(nf_int.format_range_to_parts_f64(3.1, 3.2)?)
+            == "approximatelySign:~[s=shared]|integer:3[s=shared]"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. DateTimeFormat — IanaFull DST zones, skeletons, hourCycles, 16 calendars
+// ---------------------------------------------------------------------------
+
+test "diff_datetime_format_numeric_dates_and_timeclip" {
+    provide {
+        bintl_calendars.NonGregorianCalendars,
+        bintl_tz_full.TimeZoneProvider.IanaFull,
+        bintl_locales_full.LocaleDataProvider.Full,
+    } {
+        // 2026-10-16T15:04:05.678Z (reference timestamp)
+        let ref_ms: f64 = 1_792_163_045_678.0
+
+        // Numeric dates across locales (V8 Node 24 golden)
+        let num_date_opts: EcmaDateTimeOptions = EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            year: .Some(.Numeric)
+            month: .Some(.Numeric)
+            day: .Some(.Numeric)
+        }
+        assert diff_dtf("en-US", ref_ms, num_date_opts)? == "10/16/2026"
+        assert diff_dtf("en-GB", ref_ms, num_date_opts)? == "16/10/2026"
+        assert diff_dtf("de-DE", ref_ms, num_date_opts)? == "16.10.2026"
+        assert diff_dtf("ja-JP", ref_ms, num_date_opts)? == "2026/10/16"
+        assert diff_dtf("sv-SE", ref_ms, num_date_opts)? == "2026-10-16"
+        assert diff_dtf("zh-CN", ref_ms, num_date_opts)? == "2026/10/16"
+        assert diff_dtf("ko-KR", ref_ms, num_date_opts)? == "2026. 10. 16."
+
+        // Fractional seconds (V8 Node 24 golden)
+        assert diff_dtf("en-US", ref_ms, EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            second: .Some(.TwoDigit)
+            fractional_second_digits: .Some(3u8)
+            hour_cycle: .Some(.H23)
+        })? == "15:04:05.678"
+
+        // TimeClip bounds
+        assert time_clip(std.f64.NAN).is_none()
+        assert time_clip(std.f64.INFINITY).is_none()
+        assert time_clip(TIME_CLIP_MAX_MS + 1.0).is_none()
+        assert time_clip(-0.0) == .Some(0i64)
+    }
+}
+
+test "diff_datetime_format_zones_hour_cycles_and_styles" {
+    provide {
+        bintl_calendars.NonGregorianCalendars,
+        bintl_tz_full.TimeZoneProvider.IanaFull,
+        bintl_locales_full.LocaleDataProvider.Full,
+    } {
+        // 2026-07-15T14:30:45.123Z (summer)
+        let summer_ms: f64 = 1_784_125_845_123.0
+        // 2026-01-15T14:30:45.000Z (winter)
+        let winter_ms: f64 = 1_768_487_445_000.0
+        // 2026-01-15T00:05:00.000Z (midnight UTC)
+        let midnight_ms: f64 = 1_768_435_500_000.0
+
+        // Historical DST & non-Core16 IANA zones via TimeZoneProvider.IanaFull
+        let ny_short_sum: EcmaDateTimeFormat = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("America/New_York")
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            time_zone_name: .Some(.Short)
+        })?
+        let ny_sum_parts: Vec<FormatPart> = ny_short_sum.format_to_parts(summer_ms)?
+        assert diff_has_part(ny_sum_parts, .Hour, "10")
+        assert diff_has_part(ny_sum_parts, .Minute, "30")
+        assert diff_has_part(ny_sum_parts, .DayPeriod, "AM")
+        assert diff_has_part(ny_sum_parts, .TimeZoneName, "EDT")
+
+        let ny_win_parts: Vec<FormatPart> = ny_short_sum.format_to_parts(winter_ms)?
+        assert diff_has_part(ny_win_parts, .Hour, "09")
+        assert diff_has_part(ny_win_parts, .Minute, "30")
+        assert diff_has_part(ny_win_parts, .TimeZoneName, "EST")
+
+        // All 6 timeZoneName styles
+        let ny_so: EcmaDateTimeFormat = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("America/New_York")
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            time_zone_name: .Some(.ShortOffset)
+        })?
+        assert diff_has_part(ny_so.format_to_parts(summer_ms)?, .TimeZoneName, "GMT-4")
+
+        let ny_lo: EcmaDateTimeFormat = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("America/New_York")
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            time_zone_name: .Some(.LongOffset)
+        })?
+        assert diff_has_part(ny_lo.format_to_parts(summer_ms)?, .TimeZoneName, "GMT-04:00")
+
+        let ny_long: EcmaDateTimeFormat = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("America/New_York")
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            time_zone_name: .Some(.Long)
+        })?
+        assert diff_has_part_kind(ny_long.format_to_parts(summer_ms)?, .TimeZoneName)
+
+        let ny_sg: EcmaDateTimeFormat = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("America/New_York")
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            time_zone_name: .Some(.ShortGeneric)
+        })?
+        assert diff_has_part_kind(ny_sg.format_to_parts(summer_ms)?, .TimeZoneName)
+
+        let ny_lg: EcmaDateTimeFormat = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("America/New_York")
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            time_zone_name: .Some(.LongGeneric)
+        })?
+        assert diff_has_part_kind(ny_lg.format_to_parts(summer_ms)?, .TimeZoneName)
+
+        // Europe/Dublin rearguard negative DST: summer GMT+1 (15:30), winter GMT (14:30)
+        let dublin_fmt: EcmaDateTimeFormat = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("Europe/Dublin")
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            hour_cycle: .Some(.H23)
+            time_zone_name: .Some(.ShortOffset)
+        })?
+        let dub_sum: Vec<FormatPart> = dublin_fmt.format_to_parts(summer_ms)?
+        assert diff_has_part(dub_sum, .Hour, "15")
+        assert diff_has_part(dub_sum, .TimeZoneName, "GMT+1")
+        let dub_win: Vec<FormatPart> = dublin_fmt.format_to_parts(winter_ms)?
+        assert diff_has_part(dub_win, .Hour, "14")
+        assert diff_has_part(dub_win, .TimeZoneName, "GMT")
+
+        // Asia/Calcutta -> Asia/Kolkata (+05:30) & Australia/Lord_Howe (+11:00 Jan summer DST)
+        let kol_fmt: EcmaDateTimeFormat = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("Asia/Calcutta")
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            hour_cycle: .Some(.H23)
+            time_zone_name: .Some(.LongOffset)
+        })?
+        assert kol_fmt.resolved_options().time_zone == "Asia/Kolkata"
+        let kol_parts: Vec<FormatPart> = kol_fmt.format_to_parts(summer_ms)?
+        assert diff_has_part(kol_parts, .Hour, "20")
+        assert diff_has_part(kol_parts, .Minute, "00")
+        assert diff_has_part(kol_parts, .TimeZoneName, "GMT+05:30")
+
+        let lh_fmt: EcmaDateTimeFormat = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("Australia/Lord_Howe")
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            hour_cycle: .Some(.H23)
+            time_zone_name: .Some(.LongOffset)
+        })?
+        let lh_parts: Vec<FormatPart> = lh_fmt.format_to_parts(winter_ms)?
+        assert diff_has_part(lh_parts, .Hour, "01")
+        assert diff_has_part(lh_parts, .Minute, "30")
+        assert diff_has_part(lh_parts, .TimeZoneName, "GMT+11:00")
+
+        // All 4 hour cycles at 00:05 UTC (V8 Node 24 golden)
+        let h11_parts: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            hour_cycle: .Some(.H11)
+        })?.format_to_parts(midnight_ms)?
+        assert diff_has_part(h11_parts, .Hour, "00") && diff_has_part(h11_parts, .DayPeriod, "AM")
+
+        let h12_parts: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            hour_cycle: .Some(.H12)
+        })?.format_to_parts(midnight_ms)?
+        assert diff_has_part(h12_parts, .Hour, "12") && diff_has_part(h12_parts, .DayPeriod, "AM")
+
+        assert diff_dtf("en-US", midnight_ms, EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            hour_cycle: .Some(.H23)
+        })? == "00:05"
+
+        assert diff_dtf("en-US", midnight_ms, EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            hour_cycle: .Some(.H24)
+        })? == "24:05"
+
+        // dateStyle / timeStyle across locales (V8 Node 24 golden)
+        assert diff_dtf("de-DE", summer_ms, EcmaDateTimeOptions { time_zone: .Some("Europe/Berlin"), date_style: .Some(.Long) })? == "15. Juli 2026"
+        assert diff_dtf("fr-FR", summer_ms, EcmaDateTimeOptions { time_zone: .Some("Europe/Paris"), date_style: .Some(.Full) })? == "mercredi 15 juillet 2026"
+
+        // formatRangeToParts with StartRange / Shared / EndRange
+        let r_dtf: EcmaDateTimeFormat = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            year: .Some(.Numeric)
+            month: .Some(.Short)
+            day: .Some(.Numeric)
+        })?
+        // 2026-07-10T00:00:00Z .. 2026-07-15T00:00:00Z
+        let range_parts: Vec<FormatPart> = r_dtf.format_range_to_parts(1_783_641_600_000.0, 1_784_073_600_000.0)?
+        let has_start: bool = false
+        let has_end: bool = false
+        let has_shared: bool = false
+        for p in range_parts {
+            if p.source == .Some(.StartRange) { has_start = true }
+            if p.source == .Some(.EndRange) { has_end = true }
+            if p.source == .Some(.Shared) { has_shared = true }
+        }
+        assert has_start && has_end && has_shared
+        assert r_dtf.format_range(1_783_641_600_000.0, 1_784_073_600_000.0)? == parts_to_str(range_parts)
+    }
+}
+
+test "diff_datetime_format_non_gregorian_calendars" {
+    provide {
+        bintl_calendars.NonGregorianCalendars,
+        bintl_tz_full.TimeZoneProvider.IanaFull,
+        bintl_locales_full.LocaleDataProvider.Full,
+    } {
+        // 2026-07-15T12:00:00Z — cross-verified against Node 24 V8 Intl.DateTimeFormat
+        let ms: f64 = 1_784_116_800_000.0
+
+        // Japanese: Reiwa 8 (2026)
+        let jp: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("ja-JP"), EcmaDateTimeOptions {
+            time_zone: .Some("Asia/Tokyo")
+            calendar: .Some("japanese")
+            era: .Some(.Short)
+            year: .Some(.Numeric)
+            month: .Some(.Numeric)
+            day: .Some(.Numeric)
+        })?.format_to_parts(ms)?
+        assert diff_has_part(jp, .Year, "8")
+        assert diff_has_part(jp, .Month, "7")
+        assert diff_has_part(jp, .Day, "15")
+
+        // Buddhist: 7/15/2569 BE (V8 Node 24 golden)
+        let bud: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            calendar: .Some("buddhist")
+            year: .Some(.Numeric)
+            month: .Some(.Numeric)
+            day: .Some(.Numeric)
+        })?.format_to_parts(ms)?
+        assert diff_has_part(bud, .Year, "2569")
+        assert diff_has_part(bud, .Month, "7")
+        assert diff_has_part(bud, .Day, "15")
+
+        // Hebrew: 1 Av 5786 (V8 Node 24 golden)
+        let heb: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            calendar: .Some("hebrew")
+            year: .Some(.Numeric)
+            month: .Some(.Long)
+            day: .Some(.Numeric)
+        })?.format_to_parts(ms)?
+        assert diff_has_part(heb, .Year, "5786")
+        assert diff_has_part(heb, .Month, "Av")
+        assert diff_has_part(heb, .Day, "1")
+
+        // Persian: Tir 24, 1405 (V8 Node 24 golden)
+        let per: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            calendar: .Some("persian")
+            year: .Some(.Numeric)
+            month: .Some(.Long)
+            day: .Some(.Numeric)
+        })?.format_to_parts(ms)?
+        assert diff_has_part(per, .Year, "1405")
+        assert diff_has_part(per, .Month, "Tir")
+        assert diff_has_part(per, .Day, "24")
+
+        // Islamic Umm al-Qura: Safar 1, 1448 (V8 Node 24 golden)
+        let umq: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            calendar: .Some("islamic-umalqura")
+            year: .Some(.Numeric)
+            month: .Some(.Long)
+            day: .Some(.Numeric)
+        })?.format_to_parts(ms)?
+        assert diff_has_part(umq, .Year, "1448")
+        assert diff_has_part(umq, .Month, "Safar")
+        assert diff_has_part(umq, .Day, "1")
+
+        // Islamic-civil: 1/29/1448 AH; Islamic-tbla: 1/30/1448 AH (V8 Node 24 golden)
+        let iciv: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            calendar: .Some("islamic-civil")
+            year: .Some(.Numeric)
+            month: .Some(.Numeric)
+            day: .Some(.Numeric)
+        })?.format_to_parts(ms)?
+        assert diff_has_part(iciv, .Year, "1448") && diff_has_part(iciv, .Month, "1") && diff_has_part(iciv, .Day, "29")
+
+        let itbl: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            calendar: .Some("islamic-tbla")
+            year: .Some(.Numeric)
+            month: .Some(.Numeric)
+            day: .Some(.Numeric)
+        })?.format_to_parts(ms)?
+        assert diff_has_part(itbl, .Year, "1448") && diff_has_part(itbl, .Month, "1") && diff_has_part(itbl, .Day, "30")
+
+        // Chinese: month 6, day 2, relatedYear 2026 (V8 Node 24 golden)
+        let chn: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            calendar: .Some("chinese")
+            year: .Some(.Numeric)
+            month: .Some(.Numeric)
+            day: .Some(.Numeric)
+        })?.format_to_parts(ms)?
+        assert diff_has_part(chn, .RelatedYear, "2026")
+        assert diff_has_part(chn, .Month, "6")
+        assert diff_has_part(chn, .Day, "2")
+
+        // Dangi: month 6, day 2, relatedYear 2026 (V8 Node 24 golden)
+        let dng: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            calendar: .Some("dangi")
+            year: .Some(.Numeric)
+            month: .Some(.Numeric)
+            day: .Some(.Numeric)
+        })?.format_to_parts(ms)?
+        assert diff_has_part(dng, .RelatedYear, "2026")
+        assert diff_has_part(dng, .Month, "6")
+        assert diff_has_part(dng, .Day, "2")
+
+        // ROC: year 115, month 7, day 15 (V8 Node 24 golden)
+        let roc: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            calendar: .Some("roc")
+            era: .Some(.Short)
+            year: .Some(.Numeric)
+            month: .Some(.Numeric)
+            day: .Some(.Numeric)
+        })?.format_to_parts(ms)?
+        assert diff_has_part(roc, .Year, "115")
+        assert diff_has_part(roc, .Month, "7")
+        assert diff_has_part(roc, .Day, "15")
+
+        // Indian: Asadha 24, 1948 (V8 Node 24 golden)
+        let ind: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            calendar: .Some("indian")
+            year: .Some(.Numeric)
+            month: .Some(.Long)
+            day: .Some(.Numeric)
+        })?.format_to_parts(ms)?
+        assert diff_has_part(ind, .Year, "1948")
+        assert diff_has_part(ind, .Day, "24")
+
+        // Coptic (11/8/1742), Ethiopic (11/8/2018), Ethioaa (11/8/7518) (V8 Node 24 golden)
+        let cop: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            calendar: .Some("coptic")
+            year: .Some(.Numeric)
+            month: .Some(.Numeric)
+            day: .Some(.Numeric)
+        })?.format_to_parts(ms)?
+        assert diff_has_part(cop, .Year, "1742") && diff_has_part(cop, .Month, "11") && diff_has_part(cop, .Day, "8")
+
+        let eth: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            calendar: .Some("ethiopic")
+            year: .Some(.Numeric)
+            month: .Some(.Numeric)
+            day: .Some(.Numeric)
+        })?.format_to_parts(ms)?
+        assert diff_has_part(eth, .Year, "2018") && diff_has_part(eth, .Month, "11") && diff_has_part(eth, .Day, "8")
+
+        let ethaa: Vec<FormatPart> = EcmaDateTimeFormat.new(diff_loc("en-US"), EcmaDateTimeOptions {
+            time_zone: .Some("UTC")
+            calendar: .Some("ethioaa")
+            year: .Some(.Numeric)
+            month: .Some(.Numeric)
+            day: .Some(.Numeric)
+        })?.format_to_parts(ms)?
+        assert diff_has_part(ethaa, .Year, "7518") && diff_has_part(ethaa, .Month, "11") && diff_has_part(ethaa, .Day, "8")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. RelativeTimeFormat — unit parts, -0 past, post-rounding plural
+// ---------------------------------------------------------------------------
+
+test "diff_relative_time_format_parity" {
+    provide {
+        bintl_calendars.NonGregorianCalendars,
+        bintl_tz_full.TimeZoneProvider.IanaFull,
+        bintl_locales_full.LocaleDataProvider.Full,
+    } {
+        let rtf: EcmaRelativeTimeFormat = EcmaRelativeTimeFormat.new(diff_loc("en-US"), EcmaRelativeTimeOptions {
+            style: .Long
+            numeric: .Always
+        })?
+        assert rtf.format(-1.0, .Day)? == "1 day ago"
+        assert diff_parts_sig(rtf.format_to_parts(-1.0, .Day)?) == "integer:1[u=day]|literal: day ago"
+
+        // -0.0 is past under `numeric: always`, `"today"` under `numeric: auto`
+        let neg_zero: f64 = -0.0
+        assert rtf.format(neg_zero, .Day)? == "0 days ago"
+        assert diff_parts_sig(rtf.format_to_parts(neg_zero, .Day)?) == "integer:0[u=day]|literal: days ago"
+        assert rtf.format(0.0, .Day)? == "in 0 days"
+
+        let rtf_auto: EcmaRelativeTimeFormat = EcmaRelativeTimeFormat.new(diff_loc("en-US"), EcmaRelativeTimeOptions {
+            style: .Long
+            numeric: .Auto
+        })?
+        assert rtf_auto.format(-1.0, .Day)? == "yesterday"
+        assert diff_parts_sig(rtf_auto.format_to_parts(-1.0, .Day)?) == "literal:yesterday"
+        assert rtf_auto.format(neg_zero, .Day)? == "today"
+
+        // Post-rounding plural: 0.9999 rounds to 1 (default maxFrac=3) => singular "1 day"
+        assert rtf.format(0.9999, .Day)? == "in 1 day"
+
+        // French fractions below 2 are singular "one" (V8 Node 24 golden)
+        let rtf_fr: EcmaRelativeTimeFormat = EcmaRelativeTimeFormat.new(diff_loc("fr-FR"), EcmaRelativeTimeOptions {
+            style: .Long
+            numeric: .Always
+        })?
+        assert rtf_fr.format(1.5, .Day)? == "dans 1,5 jour"
+
+        // German auto -2 day => "vorgestern", Persian auto -1 day => "دیروز", Japanese short +2 day => "2 日後"
+        let rtf_de: EcmaRelativeTimeFormat = EcmaRelativeTimeFormat.new(diff_loc("de-DE"), EcmaRelativeTimeOptions {
+            style: .Long
+            numeric: .Auto
+        })?
+        assert rtf_de.format(-2.0, .Day)? == "vorgestern"
+
+        let rtf_fa: EcmaRelativeTimeFormat = EcmaRelativeTimeFormat.new(diff_loc("fa-IR"), EcmaRelativeTimeOptions {
+            style: .Long
+            numeric: .Auto
+        })?
+        assert rtf_fa.format(-1.0, .Day)? == "\u{062f}\u{06cc}\u{0631}\u{0648}\u{0632}"
+
+        let rtf_ja: EcmaRelativeTimeFormat = EcmaRelativeTimeFormat.new(diff_loc("ja-JP"), EcmaRelativeTimeOptions {
+            style: .Short
+            numeric: .Always
+        })?
+        assert rtf_ja.format(2.0, .Day)? == "2 \u{65e5}\u{5f8c}"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. ListFormat — 3 types x 3 styles + formatToParts + Spanish contextual
+// ---------------------------------------------------------------------------
+
+test "diff_list_format_parity" {
+    provide {
+        bintl_calendars.NonGregorianCalendars,
+        bintl_tz_full.TimeZoneProvider.IanaFull,
+        bintl_locales_full.LocaleDataProvider.Full,
+    } {
+        let items: Vec<str> = ["A", "B", "C"]
+        let en: bintl.Locale = diff_loc("en-US")
+
+        assert EcmaListFormat.new(en, EcmaListOptions { list_type: .And, style: .Long }).format(items) == "A, B, and C"
+        assert EcmaListFormat.new(en, EcmaListOptions { list_type: .And, style: .Short }).format(items) == "A, B, & C"
+        assert EcmaListFormat.new(en, EcmaListOptions { list_type: .And, style: .Narrow }).format(items) == "A, B, C"
+        assert EcmaListFormat.new(en, EcmaListOptions { list_type: .Or, style: .Long }).format(items) == "A, B, or C"
+        assert EcmaListFormat.new(en, EcmaListOptions { list_type: .Or, style: .Short }).format(items) == "A, B, or C"
+        assert EcmaListFormat.new(en, EcmaListOptions { list_type: .Or, style: .Narrow }).format(items) == "A, B, or C"
+        assert EcmaListFormat.new(en, EcmaListOptions { list_type: .Unit, style: .Long }).format(items) == "A, B, C"
+        assert EcmaListFormat.new(en, EcmaListOptions { list_type: .Unit, style: .Short }).format(items) == "A, B, C"
+        assert EcmaListFormat.new(en, EcmaListOptions { list_type: .Unit, style: .Narrow }).format(items) == "A B C"
+
+        let lf_en: EcmaListFormat = EcmaListFormat.new(en, EcmaListOptions { list_type: .And, style: .Long })
+        assert diff_parts_sig(lf_en.format_to_parts(items))
+            == "element:A|literal:, |element:B|literal:, and |element:C"
+
+        // Spanish contextual conjunction y->e and disjunction o->u (V8 Node 24 golden)
+        let es: bintl.Locale = diff_loc("es-ES")
+        assert EcmaListFormat.new(es, EcmaListOptions { list_type: .And, style: .Long }).format(["uno", "iglesia"]) == "uno e iglesia"
+        assert EcmaListFormat.new(es, EcmaListOptions { list_type: .Or, style: .Long }).format(["siete", "ocho"]) == "siete u ocho"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. PluralRules — select & selectRange across cardinal/ordinal/locales
+// ---------------------------------------------------------------------------
+
+test "diff_plural_rules_parity" {
+    provide {
+        bintl_calendars.NonGregorianCalendars,
+        bintl_tz_full.TimeZoneProvider.IanaFull,
+        bintl_locales_full.LocaleDataProvider.Full,
+    } {
+        let pr_en: PluralRules = PluralRules.new(diff_loc("en-US"))?
+        assert pr_en.select(1.0) == .One
+        assert pr_en.select(2.0) == .Other
+        assert pr_en.select(0.0) == .Other
+        assert pr_en.select_range(0.0, 1.0)? == .Other
+        assert pr_en.select_range(1.0, 2.0)? == .Other
+
+        let pr_fr: PluralRules = PluralRules.new(diff_loc("fr-FR"))?
+        assert pr_fr.select_range(0.0, 1.0)? == .One
+        assert pr_fr.select_range(1.0, 2.0)? == .Other
+
+        let pr_ord: PluralRules = PluralRules.new(diff_loc("en-US"), PluralRulesOptions { kind: .Ordinal })?
+        assert pr_ord.select(1.0) == .One
+        assert pr_ord.select(2.0) == .Two
+        assert pr_ord.select(3.0) == .Few
+        assert pr_ord.select(4.0) == .Other
+        assert pr_ord.select(11.0) == .Other
+        assert pr_ord.select(21.0) == .One
+
+        let pr_ru: PluralRules = PluralRules.new(diff_loc("ru-RU"))?
+        assert pr_ru.select(1.0) == .One
+        assert pr_ru.select(2.0) == .Few
+        assert pr_ru.select(5.0) == .Many
+        assert pr_ru.select(21.0) == .One
+
+        // Fraction digits change plural category for 1.00 in English (V8 Node 24 golden)
+        let pr_fd: PluralRules = PluralRules.new(diff_loc("en-US"), PluralRulesOptions { minimum_fraction_digits: .Some(2u8) })?
+        assert pr_fd.select(1.0) == .Other
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. DisplayNames — all 7 types x 3 styles via LocaleDataProvider.Full
+// ---------------------------------------------------------------------------
+
+test "diff_display_names_all_7_types" {
+    provide {
+        bintl_calendars.NonGregorianCalendars,
+        bintl_tz_full.TimeZoneProvider.IanaFull,
+        bintl_locales_full.LocaleDataProvider.Full,
+    } {
+        let en: bintl.Locale = diff_loc("en-US")
+        let de: bintl.Locale = diff_loc("de-DE")
+        let fr: bintl.Locale = diff_loc("fr-FR")
+
+        // 1. Language
+        assert DisplayNames.new(en, DisplayNamesOptions { kind: .Language, style: .Long }).of("fr")? == .Some("French")
+        assert DisplayNames.new(fr, DisplayNamesOptions { kind: .Language, style: .Long }).of("de")? == .Some("allemand")
+
+        // 2. Region (long & short)
+        assert DisplayNames.new(en, DisplayNamesOptions { kind: .Region, style: .Long }).of("JP")? == .Some("Japan")
+        assert DisplayNames.new(en, DisplayNamesOptions { kind: .Region, style: .Short }).of("US")? == .Some("US")
+        assert DisplayNames.new(de, DisplayNamesOptions { kind: .Region, style: .Long }).of("US")? == .Some("Vereinigte Staaten")
+
+        // 3. Script
+        assert DisplayNames.new(en, DisplayNamesOptions { kind: .Script, style: .Long }).of("Hans")? == .Some("Simplified")
+
+        // 4. Dialect
+        assert DisplayNames.new(en, DisplayNamesOptions { kind: .Dialect, style: .Long }).of("en-GB")? == .Some("British English")
+
+        // 5. Currency (long, short, narrow)
+        assert DisplayNames.new(en, DisplayNamesOptions { kind: .Currency, style: .Long }).of("USD")? == .Some("US Dollar")
+        assert DisplayNames.new(en, DisplayNamesOptions { kind: .Currency, style: .Short }).of("USD")? == .Some("US Dollar")
+        assert DisplayNames.new(en, DisplayNamesOptions { kind: .Currency, style: .Narrow }).of("USD")? == .Some("US Dollar")
+
+        // 6. Calendar
+        assert DisplayNames.new(en, DisplayNamesOptions { kind: .Calendar, style: .Long }).of("hebrew")? == .Some("Hebrew Calendar")
+
+        // 7. DateTimeField (long, short, narrow)
+        assert DisplayNames.new(en, DisplayNamesOptions { kind: .DateTimeField, style: .Long }).of("month")? == .Some("month")
+        assert DisplayNames.new(en, DisplayNamesOptions { kind: .DateTimeField, style: .Short }).of("month")? == .Some("mo.")
+        assert DisplayNames.new(en, DisplayNamesOptions { kind: .DateTimeField, style: .Narrow }).of("month")? == .Some("mo")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Collator — NFD, numeric, caseFirst, Turkish I/İ, Nordic/Spanish/Slavic
+// ---------------------------------------------------------------------------
+
+test "diff_collator_parity" {
+    provide {
+        bintl_calendars.NonGregorianCalendars,
+        bintl_tz_full.TimeZoneProvider.IanaFull,
+        bintl_locales_full.LocaleDataProvider.Full,
+    } {
+        // NFD canonical equivalence
+        let en: Collator = Collator.new(diff_loc("en-US"))
+        assert en.compare("e\u{0301}", "\u{00e9}") == .Equal
+
+        // Numeric collation
+        let num_col: Collator = Collator.new(diff_loc("en-US"), CollatorOptions { numeric: .Some(true) })
+        assert num_col.compare("item2", "item10") == .Less
+
+        // caseFirst upper vs lower
+        let cf_up: Collator = Collator.new(diff_loc("en-US"), CollatorOptions { case_first: .Some(.Upper) })
+        let cf_lo: Collator = Collator.new(diff_loc("en-US"), CollatorOptions { case_first: .Some(.Lower) })
+        assert cf_up.compare("A", "a") == .Less
+        assert cf_lo.compare("A", "a") == .Greater
+
+        // Turkish I/ı and İ/i (V8 Node 24 golden)
+        let tr_base: Collator = Collator.new(diff_loc("tr-TR"), CollatorOptions { sensitivity: .Some(.Base) })
+        assert tr_base.compare("I", "\u{0131}") == .Equal
+        assert tr_base.compare("\u{0130}", "i") == .Equal
+        assert diff_sorted(["i", "\u{0131}", "h", "j"], "tr-TR", CollatorOptions.default()) == ["h", "\u{0131}", "i", "j"]
+
+        // Nordic (da, sv), Spanish (es), German (de), Slavic (hr) tailorings (V8 Node 24 golden)
+        assert diff_sorted(["\u{00f8}", "z", "\u{00e5}", "\u{00e6}"], "da-DK", CollatorOptions.default()) == ["z", "\u{00e6}", "\u{00f8}", "\u{00e5}"]
+        assert diff_sorted(["\u{00e4}", "z", "\u{00f6}", "\u{00e5}"], "sv-SE", CollatorOptions.default()) == ["z", "\u{00e5}", "\u{00e4}", "\u{00f6}"]
+        assert diff_sorted(["\u{00f1}u", "nz", "o"], "es-ES", CollatorOptions.default()) == ["nz", "\u{00f1}u", "o"]
+        assert diff_sorted(["z", "\u{00e4}", "a", "b"], "de-DE", CollatorOptions.default()) == ["a", "\u{00e4}", "b", "z"]
+        assert diff_sorted(["d", "\u{010d}", "c"], "hr-HR", CollatorOptions.default()) == ["c", "\u{010d}", "d"]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. IntlLocale + supportedValuesOf (wired with TimeZoneProvider.IanaFull)
+// ---------------------------------------------------------------------------
+
+test "diff_intl_locale_and_supported_values_parity" {
+    provide {
+        bintl_calendars.NonGregorianCalendars,
+        bintl_tz_full.TimeZoneProvider.IanaFull,
+        bintl_locales_full.LocaleDataProvider.Full,
+    } {
+        // UTS #35 maximize & minimize (V8 Node 24 golden)
+        assert IntlLocale.new("en")?.maximize().to_str() == "en-Latn-US"
+        assert IntlLocale.new("en")?.maximize().minimize().to_str() == "en"
+        assert IntlLocale.new("zh")?.maximize().to_str() == "zh-Hans-CN"
+        assert IntlLocale.new("zh-TW")?.maximize().to_str() == "zh-Hant-TW"
+        assert IntlLocale.new("zh-TW")?.maximize().minimize().to_str() == "zh-TW"
+        assert IntlLocale.new("sr")?.maximize().to_str() == "sr-Cyrl-RS"
+        assert IntlLocale.new("sr-ME")?.maximize().to_str() == "sr-Latn-ME"
+        assert IntlLocale.new("und-JP")?.maximize().to_str() == "ja-Jpan-JP"
+        assert IntlLocale.new("und-JP")?.maximize().minimize().to_str() == "ja"
+
+        // All 6 info getters on en-US, ar-EG, ja-JP (V8 Node 24 golden)
+        let us: IntlLocale = IntlLocale.new("en-US")?
+        let us_week: WeekInfo = us.week_info()
+        assert us_week.first_day == 7u8
+        assert us_week.weekend == [6u8, 7u8]
+        assert us.text_info().direction == .Ltr
+        assert us.hour_cycles() == [.H12]
+        assert us.calendars() == ["gregory"]
+        assert us.numbering_systems() == ["latn"]
+        assert us.time_zones().is_some()
+
+        let eg: IntlLocale = IntlLocale.new("ar-EG")?
+        assert eg.text_info().direction == .Rtl
+        assert eg.week_info().first_day == 6u8
+        assert eg.week_info().weekend == [5u8, 6u8]
+
+        let jp: IntlLocale = IntlLocale.new("ja-JP")?
+        assert jp.time_zones() == .Some(["Asia/Tokyo"])
+
+        // getCanonicalLocales & supportedLocalesOf
+        assert get_canonical_locales(["en-us", "FR-fr", "zh-hans-cn", "en-US"])? == ["en-US", "fr-FR", "zh-Hans-CN"]
+        assert supported_locales_of(["fr-CA", "xx-YY", "en-GB"], ["en", "fr", "de"])? == ["fr-CA", "en-GB"]
+
+        // supportedValuesOf across all 6 keys, with IanaFull supplying >= 400 sorted IANA zones
+        assert supported_values_of("calendar")?.len() >= 16u64
+        assert supported_values_of("collation")?.len() >= 10u64
+        assert supported_values_of("currency")?.len() >= 100u64
+        assert supported_values_of("numberingSystem")?.len() >= 70u64
+        assert supported_values_of("unit")?.len() >= 45u64
+
+        let tzs: Vec<str> = supported_values_of("timeZone")?
+        assert tzs.len() >= 400u64
+        assert tzs.contains("America/New_York")
+        assert tzs.contains("Asia/Kolkata")
+        assert tzs.contains("Europe/Dublin")
+        assert tzs.contains("UTC")
+        // Verify strictly UTF-16/ASCII ascending order (V8 / ECMA-402 requirement)
+        for i in 1u64..tzs.len() {
+            assert std.text.cmp(tzs[i - 1u64], tzs[i]) == .Less
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 9. DurationFormat — 4 styles, digital fractional seconds, formatToParts
+// ---------------------------------------------------------------------------
+
+test "diff_duration_format_parity" {
+    provide {
+        bintl_calendars.NonGregorianCalendars,
+        bintl_tz_full.TimeZoneProvider.IanaFull,
+        bintl_locales_full.LocaleDataProvider.Full,
+    } {
+        let en: bintl.Locale = diff_loc("en-US")
+        let d: Duration = Duration { hours: 1i64, minutes: 46i64, seconds: 40i64 }
+
+        assert EcmaDurationFormat.new(en, DurationFormatOptions { style: .Long })?.format(d)? == "1 hour, 46 minutes, 40 seconds"
+        assert EcmaDurationFormat.new(en, DurationFormatOptions { style: .Short })?.format(d)? == "1 hr, 46 min, 40 sec"
+        assert EcmaDurationFormat.new(en, DurationFormatOptions { style: .Narrow })?.format(d)? == "1h 46m 40s"
+        assert EcmaDurationFormat.new(en, DurationFormatOptions { style: .Digital })?.format(d)? == "1:46:40"
+
+        // Fractional sub-seconds in digital style (V8 Node 24 golden)
+        let df_frac: EcmaDurationFormat = EcmaDurationFormat.new(en, DurationFormatOptions {
+            style: .Digital
+            fractional_digits: .Some(3u8)
+        })?
+        assert df_frac.format(Duration { minutes: 5i64, seconds: 2i64, milliseconds: 340i64 })? == "0:05:02.340"
+
+        // formatToParts with unit attribution (V8 Node 24 golden)
+        let df_short: EcmaDurationFormat = EcmaDurationFormat.new(en, DurationFormatOptions { style: .Short })?
+        let d2: Duration = Duration { hours: 2i64, minutes: 30i64 }
+        let parts: Vec<FormatPart> = df_short.format_to_parts(d2)?
+        assert parts_to_str(parts) == "2 hr, 30 min"
+        assert diff_parts_sig(parts)
+            == "integer:2[u=hour]|literal: [u=hour]|unit:hr[u=hour]|literal:, |integer:30[u=minute]|literal: [u=minute]|unit:min[u=minute]"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 10. Segmenter — grapheme (ZWJ + flags + combining), word, sentence, CJK
+// ---------------------------------------------------------------------------
+
+test "diff_segmenter_parity" {
+    provide {
+        bintl_calendars.NonGregorianCalendars,
+        bintl_tz_full.TimeZoneProvider.IanaFull,
+        bintl_locales_full.LocaleDataProvider.Full,
+    } {
+        let en: bintl.Locale = diff_loc("en-US")
+
+        // Grapheme: ASCII + ZWJ family + US flag + combining accent (V8 Node 24 golden)
+        let sg: Segmenter = Segmenter.new(en, .Grapheme)
+        let gs: Vec<Segment> = sg.segment("A\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{1f1fa}\u{1f1f8}e\u{0301}")
+        assert gs.len() == 4u64
+        assert gs[0u64].segment == "A"
+        assert gs[1u64].segment == "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"
+        assert gs[2u64].segment == "\u{1f1fa}\u{1f1f8}"
+        assert gs[3u64].segment == "e\u{0301}"
+        assert gs[0u64].is_word_like.is_none()
+
+        // Word: contractions + punctuation is_word_like (V8 Node 24 golden)
+        let sw: Segmenter = Segmenter.new(en, .Word)
+        let ws: Vec<Segment> = sw.segment("Hello, world! Don't stop.")
+        assert ws.len() == 10u64
+        assert ws[0u64].segment == "Hello" && ws[0u64].is_word_like == .Some(true)
+        assert ws[1u64].segment == "," && ws[1u64].is_word_like == .Some(false)
+        assert ws[2u64].segment == " " && ws[2u64].is_word_like == .Some(false)
+        assert ws[3u64].segment == "world" && ws[3u64].is_word_like == .Some(true)
+        assert ws[4u64].segment == "!" && ws[4u64].is_word_like == .Some(false)
+        assert ws[6u64].segment == "Don't" && ws[6u64].is_word_like == .Some(true)
+        assert ws[8u64].segment == "stop" && ws[8u64].is_word_like == .Some(true)
+        assert ws[9u64].segment == "." && ws[9u64].is_word_like == .Some(false)
+        let hit: Option<Segment> = sw.containing("Hello, world! Don't stop.", 16u64)
+        assert hit is .Some(seg) && seg.segment == "Don't" && seg.is_word_like == .Some(true)
+
+        // Word: CJK ideographs are word-like
+        let cjk: Vec<Segment> = sw.segment("日本語テスト")
+        assert cjk.len() >= 4u64
+        for seg in cjk {
+            assert seg.is_word_like == .Some(true)
+        }
+
+        // Sentence (V8 Node 24 golden)
+        let ss: Segmenter = Segmenter.new(en, .Sentence)
+        let sents: Vec<Segment> = ss.segment("Hello world! How are you? Fine.")
+        assert sents.len() == 3u64
+        assert sents[0u64].segment == "Hello world! "
+        assert sents[1u64].segment == "How are you? "
+        assert sents[2u64].segment == "Fine."
+        let s_hit: Option<Segment> = ss.containing("Hello world! How are you? Fine.", 15u64)
+        assert s_hit is .Some(seg) && seg.segment == "How are you? "
+    }
+}

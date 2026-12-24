@@ -14,13 +14,13 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  BLOOD_VERSION: "0.0.19"
+  BLOOD_VERSION: "0.0.22"
 
 jobs:
   test:
-    name: Blood check, lint & tests (${{ matrix.os }})
+    name: Blood check, lint, tests & core size (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -30,13 +30,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Ensure Clang 16+ (Linux)
+      - name: Ensure Clang 16+ & lld (Linux)
         if: runner.os == 'Linux'
         run: |
-          if ! command -v clang >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y clang
+          if ! command -v clang >/dev/null 2>&1 || ! command -v wasm-ld >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y clang lld
           fi
           clang --version
+          wasm-ld --version
 
       - name: Cache Blood toolchain
         id: blood-cache
@@ -59,10 +60,20 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version
 
-      - name: Check, Lint & Test
+      - name: Check, Lint & Test all 6 workspace packages
         run: |
+          set -euo pipefail
           blood pkg fetch
           blood check
           blood lint
           blood test --all-reaching
           blood test --release --all-reaching
+
+      - name: Core Binary-Size, DCE & Hygiene Audit
+        run: |
+          set -euo pipefail
+          if command -v wasm-ld >/dev/null 2>&1; then
+            python3 tools/check_core_size.py
+          else
+            python3 tools/check_core_size.py --skip-wasm
+          fi
