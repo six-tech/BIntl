@@ -1,4 +1,11 @@
 /// BIntl — workspace for pure-Blood CLDR/UCA internationalization libraries.
 Workspace {
-    members: ["pkg/bintl", "pkg/bintl_calendars", "pkg/bintl_tz"]
+    members: [
+        "pkg/bintl"
+        "pkg/bintl_calendars"
+        "pkg/bintl_tz"
+        "pkg/bintl_tz_full"
+        "pkg/bintl_ecma402"
+        "pkg/bintl_locales_full"
+    ]
 }

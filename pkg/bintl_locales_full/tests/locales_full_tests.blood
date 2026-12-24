@@ -1,0 +1,449 @@
+namespace bintl_locales_full
+
+priv fn lf_push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xffu16).to_u8())
+    out.push(((v >> 8u16) & 0xffu16).to_u8())
+}
+
+priv fn lf_push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xffu32).to_u8())
+    out.push(((v >> 8u32) & 0xffu32).to_u8())
+    out.push(((v >> 16u32) & 0xffu32).to_u8())
+    out.push(((v >> 24u32) & 0xffu32).to_u8())
+}
+
+priv fn lf_push_uvarint(mut out: Vec<u8>, n: u64) {
+    let v: u64 = n
+    loop {
+        let b: u8 = (v & 0x7fu64).to_u8()
+        v >>= 7u64
+        if v != 0u64 {
+            out.push(b | 0x80u8)
+        } else {
+            out.push(b)
+            break
+        }
+    }
+}
+
+priv fn lf_push_vstr(mut out: Vec<u8>, s: str) {
+    let raw: [u8] = s
+    lf_push_uvarint(mut out, raw.len())
+    out.push_bytes(raw)
+}
+
+priv fn lf_push_tlv(mut out: Vec<u8>, tag: u8, payload: [u8]) {
+    out.push(tag)
+    lf_push_uvarint(mut out, payload.len())
+    out.push_bytes(payload)
+}
+
+priv fn lf_pack_chunk(records: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    lf_push_u16_le(mut out, records.len().to_u16())
+    let off: u32 = 0u32
+    lf_push_u32_le(mut out, 0u32)
+    for r in records {
+        off += r.len().to_u32()
+        lf_push_u32_le(mut out, off)
+    }
+    for r in records {
+        out.push_bytes(r.view_of())
+    }
+    out
+}
+
+priv fn lf_build_custom_2locale_pack() -> Vec<u8> {
+    // 3 sorted tags: "de" (0 -> parent 2 "root"), "ja" (1 -> parent 2 "root"), "root" (2 -> 0xFFFF)
+    // Core TLV for "root": decimal ".", group ",", currency "$", month 1 "January"
+    let root_core: Vec<u8> = []
+    let sym_root: Vec<u8> = []
+    lf_push_u16_le(mut sym_root, 0x0003u16) // bit 0 decimal, bit 1 group
+    lf_push_vstr(mut sym_root, ".")
+    lf_push_vstr(mut sym_root, ",")
+    lf_push_tlv(mut root_core, 0x01u8, sym_root.view_of())
+    let mn_root: Vec<u8> = []
+    lf_push_uvarint(mut mn_root, 1u64)
+    mn_root.push(1u8) // mode: format + wide
+    lf_push_u16_le(mut mn_root, 1u16) // month 1
+    lf_push_vstr(mut mn_root, "January")
+    lf_push_tlv(mut root_core, 0x07u8, mn_root.view_of())
+
+    // Core TLV for "de": decimal ",", group ".", month 1 "Januar"
+    let de_core: Vec<u8> = []
+    let sym_de: Vec<u8> = []
+    lf_push_u16_le(mut sym_de, 0x0003u16)
+    lf_push_vstr(mut sym_de, ",")
+    lf_push_vstr(mut sym_de, ".")
+    lf_push_tlv(mut de_core, 0x01u8, sym_de.view_of())
+    let mn_de: Vec<u8> = []
+    lf_push_uvarint(mut mn_de, 1u64)
+    mn_de.push(1u8)
+    lf_push_u16_le(mut mn_de, 1u16)
+    lf_push_vstr(mut mn_de, "Januar")
+    lf_push_tlv(mut de_core, 0x07u8, mn_de.view_of())
+
+    // Core TLV for "ja": month 1 "1月", inherits "." and "," from "root"
+    let ja_core: Vec<u8> = []
+    let mn_ja: Vec<u8> = []
+    lf_push_uvarint(mut mn_ja, 1u64)
+    mn_ja.push(1u8)
+    lf_push_u16_le(mut mn_ja, 1u16)
+    lf_push_vstr(mut mn_ja, "1月")
+    lf_push_tlv(mut ja_core, 0x07u8, mn_ja.view_of())
+
+    // DisplayNames TLV: region "DE" (kind 1) in root="Germany", de="Deutschland", ja="ドイツ"
+    let de_cid: u16 = display_code_to_id(bintl.DISPLAY_REGION, "DE") ?? 0u16
+    let root_disp: Vec<u8> = []
+    let d_root_p: Vec<u8> = []
+    lf_push_uvarint(mut d_root_p, 1u64)
+    lf_push_u16_le(mut d_root_p, de_cid)
+    d_root_p.push(1u8) // long only
+    lf_push_vstr(mut d_root_p, "Germany")
+    lf_push_tlv(mut root_disp, bintl.DISPLAY_REGION, d_root_p.view_of())
+
+    let de_disp: Vec<u8> = []
+    let d_de_p: Vec<u8> = []
+    lf_push_uvarint(mut d_de_p, 1u64)
+    lf_push_u16_le(mut d_de_p, de_cid)
+    d_de_p.push(1u8)
+    lf_push_vstr(mut d_de_p, "Deutschland")
+    lf_push_tlv(mut de_disp, bintl.DISPLAY_REGION, d_de_p.view_of())
+
+    let ja_disp: Vec<u8> = []
+    let d_ja_p: Vec<u8> = []
+    lf_push_uvarint(mut d_ja_p, 1u64)
+    lf_push_u16_le(mut d_ja_p, de_cid)
+    d_ja_p.push(1u8)
+    lf_push_vstr(mut d_ja_p, "ドイツ")
+    lf_push_tlv(mut ja_disp, bintl.DISPLAY_REGION, d_ja_p.view_of())
+
+    let core_recs: Vec<Vec<u8>> = [move de_core, move ja_core, move root_core]
+    let core_raw: Vec<u8> = lf_pack_chunk(core_recs.view_of())
+    let core_comp: Vec<u8> = std.compress.zstd.compress(core_raw.view_of())
+
+    let disp_recs: Vec<Vec<u8>> = [move de_disp, move ja_disp, move root_disp]
+    let disp_raw: Vec<u8> = lf_pack_chunk(disp_recs.view_of())
+    let disp_comp: Vec<u8> = std.compress.zstd.compress(disp_raw.view_of())
+
+    let pack: Vec<u8> = []
+    pack.push_bytes(b"BINTL1\x00\x00")
+    lf_push_u16_le(mut pack, 3u16) // 3 tags: de, ja, root
+    lf_push_u16_le(mut pack, 1u16) // 1 core chunk
+    lf_push_u16_le(mut pack, 1u16) // 1 disp chunk
+    lf_push_u16_le(mut pack, 0u16) // flags
+
+    // Entry 0: "de" -> parent 2 ("root"), core (0, 0), disp (0, 0)
+    pack.push(2u8)
+    pack.push_bytes(b"de")
+    lf_push_u16_le(mut pack, 2u16)
+    pack.push(0u8)
+    pack.push(0u8)
+    pack.push(0u8)
+    pack.push(0u8)
+
+    // Entry 1: "ja" -> parent 2 ("root"), core (0, 1), disp (0, 1)
+    pack.push(2u8)
+    pack.push_bytes(b"ja")
+    lf_push_u16_le(mut pack, 2u16)
+    pack.push(0u8)
+    pack.push(1u8)
+    pack.push(0u8)
+    pack.push(1u8)
+
+    // Entry 2: "root" -> parent 0xFFFF, core (0, 2), disp (0, 2)
+    pack.push(4u8)
+    pack.push_bytes(b"root")
+    lf_push_u16_le(mut pack, 0xffffu16)
+    pack.push(0u8)
+    pack.push(2u8)
+    pack.push(0u8)
+    pack.push(2u8)
+
+    // Core chunk table + payload
+    lf_push_u32_le(mut pack, core_comp.len().to_u32())
+    lf_push_u32_le(mut pack, core_raw.len().to_u32())
+    pack.push_bytes(core_comp.view_of())
+
+    // Disp chunk table + payload
+    lf_push_u32_le(mut pack, disp_comp.len().to_u32())
+    lf_push_u32_le(mut pack, disp_raw.len().to_u32())
+    pack.push_bytes(disp_comp.view_of())
+
+    pack
+}
+
+test "lf_size_and_locale_count_budget" {
+    assert supported_locale_count() >= 140u64
+    assert compressed_data_bytes() > 0u64
+    assert compressed_data_bytes() <= 260_000u64
+}
+
+test "lf_core_formatters_integration_with_full_provider" {
+    provide { bintl.GregorianCalendar, bintl.TimeZoneProvider.Utc, LocaleDataProvider.Full } {
+        let en: bintl.Locale = bintl.parse_locale("en-US")?
+        let de: bintl.Locale = bintl.parse_locale("de-DE")?
+
+        // NumberFormatter
+        let nf_de: bintl.NumberFormatter = bintl.NumberFormatter.new(de, bintl.NumberOptions.default())?
+        let n: bintl.Number = bintl.Number.parse("1234567.89")?
+        assert nf_de.format(n) == "1.234.567,89"
+
+        let cf_en: bintl.NumberFormatter = bintl.NumberFormatter.new(en, bintl.NumberOptions.currency("USD"))?
+        assert cf_en.format(bintl.Number.parse("12.5")?) == "$$12.50"
+
+        // Currency names, narrow symbols & accounting patterns
+        assert bintl.LocaleDataProvider.currency_symbol("en", "US", "USD", true) == "$$"
+        assert bintl.LocaleDataProvider.currency_symbol("en", "GB", "USD", false) == "US$$"
+        assert bintl.LocaleDataProvider.currency_symbol("en", "GB", "USD", true) == "$$"
+        assert bintl.LocaleDataProvider.currency_name("en", "USD", 1u8) == .Some("US dollar")
+        assert bintl.LocaleDataProvider.currency_name("en", "USD", 5u8) == .Some("US dollars")
+        assert bintl.LocaleDataProvider.currency_accounting_pattern("en") == .Some("({s}{n})")
+
+        // DateTimeFormatter
+        let dt: bintl.DateTime = bintl.DateTime.new(2034i32, 1u8, 5u8, 14u8, 30u8, 0u8)?
+        let dtf_de: bintl.DateTimeFormatter = bintl.DateTimeFormatter.new(de, bintl.DateTimeOptions.date(.Long))?
+        let de_date: str = dtf_de.format(dt)?
+        assert de_date.contains("Januar")
+        assert de_date.contains("2034")
+
+        // UnitFormatter
+        let uf_de: bintl.UnitFormatter = bintl.UnitFormatter.new(de, "kilometer", bintl.UnitOptions.new(.Long))?
+        assert uf_de.format(bintl.Number.from_i64(5i64)) == "5 Kilometer"
+
+        // RelativeTimeFormatter
+        let rtf_de: bintl.RelativeTimeFormatter = bintl.RelativeTimeFormatter.new(de, .Day, bintl.RelativeTimeOptions.auto(.Long))?
+        assert rtf_de.format(bintl.Number.from_i64(-1i64)) == "gestern"
+        assert rtf_de.format(bintl.Number.from_i64(3i64)) == "in 3 Tagen"
+
+        // ListFormatter
+        let lf_en: bintl.ListFormatter = bintl.ListFormatter.new(en, .And, .Long)
+        assert lf_en.format(["A", "B", "C"]) == "A, B, and C"
+        let lf_de: bintl.ListFormatter = bintl.ListFormatter.new(de, .And, .Long)
+        assert lf_de.format(["A", "B", "C"]) == "A, B und C"
+
+        // DisplayNames (Stream 2: all 7 kinds)
+        let dn_de: bintl.DisplayNames = bintl.DisplayNames.new(de, bintl.DisplayNamesOptions.default())
+        assert dn_de.language("fr") == .Some("Französisch")
+        assert dn_de.territory("DE") == .Some("Deutschland")
+        assert dn_de.script("Cyrl") == .Some("Kyrillisch")
+        assert bintl.LocaleDataProvider.display_name("en", bintl.DISPLAY_CURRENCY, "EUR", 0u8) == .Some("Euro")
+        assert bintl.LocaleDataProvider.display_name("en", bintl.DISPLAY_CALENDAR, "hebrew", 0u8) == .Some("Hebrew Calendar")
+        assert bintl.LocaleDataProvider.display_name("en", bintl.DISPLAY_DATETIME_FIELD, "weekday", 0u8) == .Some("day of the week")
+        assert bintl.LocaleDataProvider.display_name("en", bintl.DISPLAY_REGION, "GB", 1u8) == .Some("UK")
+
+        // CompactNumberFormatter
+        let cmp_en: bintl.CompactNumberFormatter = bintl.CompactNumberFormatter.new(en, .Short)?
+        assert cmp_en.format(bintl.Number.from_i64(1_500_000i64)) == "1.5M"
+        let cmp_de: bintl.CompactNumberFormatter = bintl.CompactNumberFormatter.new(de, .Short)?
+        assert cmp_de.format(bintl.Number.from_i64(1_000i64)) == "1000"
+        assert cmp_de.format(bintl.Number.from_i64(2_000_000i64)).contains("Mio.")
+    }
+}
+
+test "lf_parent_chain_and_regional_overrides" {
+    provide { bintl.GregorianCalendar, bintl.TimeZoneProvider.Utc, LocaleDataProvider.Full } {
+        let big: bintl.Number = bintl.Number.parse("1234567.89")?
+        let dt: bintl.DateTime = bintl.DateTime.date(2034i32, 1u8, 5u8)?
+
+        // en-GB -> en-001 -> en -> root
+        let en_gb: bintl.Locale = bintl.parse_locale("en-GB")?
+        let uf_gb: bintl.UnitFormatter = bintl.UnitFormatter.new(en_gb, "kilometer", bintl.UnitOptions.new(.Long))?
+        assert uf_gb.format(bintl.Number.from_i64(5i64)) == "5 kilometres"
+        assert bintl.LocaleDataProvider.default_hour_cycle("en", "GB") == 23u8
+        assert bintl.LocaleDataProvider.default_hour_cycle("en", "US") == 12u8
+        let dtf_gb: bintl.DateTimeFormatter = bintl.DateTimeFormatter.new(en_gb, bintl.DateTimeOptions.date(.Short))?
+        assert dtf_gb.format(dt)? == "05/01/2034"
+
+        // en-IN -> en-001 -> en -> root (3,2,2 Indian grouping + lakh/crore compact)
+        let en_in: bintl.Locale = bintl.parse_locale("en-IN")?
+        let nf_in: bintl.NumberFormatter = bintl.NumberFormatter.new(en_in, bintl.NumberOptions.default())?
+        assert nf_in.format(big) == "12,34,567.89"
+        let cmp_in: bintl.CompactNumberFormatter = bintl.CompactNumberFormatter.new(en_in, .Short)?
+        assert cmp_in.format(bintl.Number.from_i64(100_000i64)) == "1L"
+        assert cmp_in.format(bintl.Number.from_i64(10_000_000i64)) == "1Cr"
+
+        // es-MX -> es-419 -> es -> root
+        let es_es: bintl.Locale = bintl.parse_locale("es-ES")?
+        let es_mx: bintl.Locale = bintl.parse_locale("es-MX")?
+        let nf_es: bintl.NumberFormatter = bintl.NumberFormatter.new(es_es, bintl.NumberOptions.default())?
+        let nf_mx: bintl.NumberFormatter = bintl.NumberFormatter.new(es_mx, bintl.NumberOptions.default())?
+        assert nf_es.format(big) == "1.234.567,89"
+        assert nf_mx.format(big) == "1,234,567.89"
+        assert bintl.LocaleDataProvider.currency_symbol("es", "MX", "MXN", false) == "$$"
+        let cf_mx: bintl.NumberFormatter = bintl.NumberFormatter.new(es_mx, bintl.NumberOptions.currency("MXN"))?
+        assert cf_mx.format(bintl.Number.parse("1234.5")?) == "$$1,234.50"
+
+        // pt-BR vs pt-PT
+        let pt_br: bintl.Locale = bintl.parse_locale("pt-BR")?
+        let pt_pt: bintl.Locale = bintl.parse_locale("pt-PT")?
+        let uf_br: bintl.UnitFormatter = bintl.UnitFormatter.new(pt_br, "kilometer", bintl.UnitOptions.new(.Long))?
+        let uf_pt: bintl.UnitFormatter = bintl.UnitFormatter.new(pt_pt, "kilometer", bintl.UnitOptions.new(.Long))?
+        assert uf_br.format(bintl.Number.from_i64(5i64)) == "5 quilômetros"
+        assert uf_pt.format(bintl.Number.from_i64(5i64)) == "5 quilómetros"
+        assert bintl.LocaleDataProvider.currency_symbol("pt", "BR", "BRL", false) == "R$$"
+
+        // zh-Hant-HK -> zh-Hant -> root
+        let zh_hk: bintl.Locale = bintl.parse_locale("zh-Hant-HK")?
+        let dtf_hk: bintl.DateTimeFormatter = bintl.DateTimeFormatter.new(zh_hk, bintl.DateTimeOptions.date(.Short))?
+        assert dtf_hk.format(dt)? == "5/1/2034"
+        assert bintl.LocaleDataProvider.currency_symbol("zh", "HK", "HKD", false) == "HK$$"
+
+        // ar-EG (arab digits) vs ar-MA (latn digits)
+        let ar_eg: bintl.Locale = bintl.parse_locale("ar-EG")?
+        let ar_ma: bintl.Locale = bintl.parse_locale("ar-MA")?
+        let nf_eg: bintl.NumberFormatter = bintl.NumberFormatter.new(ar_eg, bintl.NumberOptions.default())?
+        let nf_ma: bintl.NumberFormatter = bintl.NumberFormatter.new(ar_ma, bintl.NumberOptions.default())?
+        assert nf_eg.format(bintl.Number.from_i64(1234i64)) == "١٬٢٣٤"
+        assert nf_ma.format(bintl.Number.from_i64(1234i64)) == "1.234"
+
+        // fr-CA vs fr-FR
+        let fr_ca: bintl.Locale = bintl.parse_locale("fr-CA")?
+        let dtf_fr_ca: bintl.DateTimeFormatter = bintl.DateTimeFormatter.new(fr_ca, bintl.DateTimeOptions.date(.Short))?
+        assert dtf_fr_ca.format(dt)? == "2034-01-05"
+        assert bintl.LocaleDataProvider.currency_symbol("fr", "CA", "CAD", false) == "$$"
+
+        // de-CH vs de-DE
+        let de_ch: bintl.Locale = bintl.parse_locale("de-CH")?
+        let nf_ch: bintl.NumberFormatter = bintl.NumberFormatter.new(de_ch, bintl.NumberOptions.default())?
+        assert nf_ch.format(big) == "1’234’567.89"
+        let uf_ch: bintl.UnitFormatter = bintl.UnitFormatter.new(de_ch, "foot", bintl.UnitOptions.new(.Long))?
+        assert uf_ch.format(bintl.Number.from_i64(5i64)) == "5 Fuss"
+    }
+}
+
+test "lf_extended_20_plus_non_core_locales" {
+    provide { bintl.GregorianCalendar, bintl.TimeZoneProvider.Utc, LocaleDataProvider.Full } {
+        let tags: [str; 21] = [
+            "uk", "vi", "th", "id", "fa", "he", "bn", "ta", "mr", "sw",
+            "bg", "sr", "sk", "sl", "et", "lt", "lv", "is", "ms", "fil",
+            "sr-Latn",
+        ]
+        let dt: bintl.DateTime = bintl.DateTime.date(2034i32, 1u8, 5u8)?
+        let n: bintl.Number = bintl.Number.parse("1234.5")?
+        for tag in tags {
+            let loc: bintl.Locale = bintl.parse_locale(tag)?
+            let nf: bintl.NumberFormatter = bintl.NumberFormatter.new(loc, bintl.NumberOptions.default())?
+            let num_s: str = nf.format(n)
+            assert !num_s.is_empty()
+
+            let dtf: bintl.DateTimeFormatter = bintl.DateTimeFormatter.new(loc, bintl.DateTimeOptions.date(.Long))?
+            let dt_s: str = dtf.format(dt)?
+            assert !dt_s.is_empty()
+
+            let uf: bintl.UnitFormatter = bintl.UnitFormatter.new(loc, "kilometer", bintl.UnitOptions.new(.Long))?
+            let u_s: str = uf.format(bintl.Number.from_i64(5i64))
+            assert !u_s.is_empty()
+
+            let rtf: bintl.RelativeTimeFormatter = bintl.RelativeTimeFormatter.new(loc, .Day, bintl.RelativeTimeOptions.auto(.Long))?
+            let r_s: str = rtf.format(bintl.Number.from_i64(-1i64))
+            assert !r_s.is_empty()
+
+            let lf: bintl.ListFormatter = bintl.ListFormatter.new(loc, .And, .Long)
+            let l_s: str = lf.format(["A", "B", "C"])
+            assert l_s.contains("A") && l_s.contains("C")
+        }
+
+        // Spot-check distinct non-English translations across extended scripts & families
+        assert bintl.LocaleDataProvider.month_name("uk", 1u8, 1u8, true) == "січень"
+        assert bintl.LocaleDataProvider.month_name("bg", 1u8, 1u8, true) == "януари"
+        assert bintl.LocaleDataProvider.month_name("sk", 1u8, 1u8, true) == "január"
+        assert bintl.LocaleDataProvider.month_name("sl", 1u8, 1u8, true) == "januar"
+        assert bintl.LocaleDataProvider.month_name("et", 1u8, 1u8, true) == "jaanuar"
+        assert bintl.LocaleDataProvider.month_name("lt", 1u8, 1u8, true) == "sausis"
+        assert bintl.LocaleDataProvider.month_name("lv", 1u8, 1u8, true) == "janvāris"
+        assert bintl.LocaleDataProvider.month_name("is", 1u8, 1u8, true) == "janúar"
+        assert bintl.LocaleDataProvider.month_name("vi", 1u8, 1u8, true) == "Tháng 1"
+        assert bintl.LocaleDataProvider.month_name("he", 1u8, 1u8, true) == "ינואר"
+        assert bintl.LocaleDataProvider.month_name("sw", 1u8, 1u8, true) == "Januari"
+        assert bintl.LocaleDataProvider.month_name("sr-Latn", 1u8, 1u8, true) == "januar"
+    }
+}
+
+test "lf_full_unit_union_109_units" {
+    provide { bintl.GregorianCalendar, bintl.TimeZoneProvider.Utc, LocaleDataProvider.Full } {
+        // All 13 extra ECMA-402 units beyond core 96
+        let extra_units: [str; 13] = [
+            "percent", "bit", "byte", "kilobyte", "megabyte", "gigabyte", "terabyte",
+            "celsius", "fahrenheit", "degree",
+            "kilometer-per-hour", "mile-per-hour", "meter-per-second",
+        ]
+        let en: bintl.Locale = bintl.parse_locale("en-US")?
+        let de: bintl.Locale = bintl.parse_locale("de-DE")?
+        for u in extra_units {
+            for w in 0u8..3u8 {
+                let p_en: Option<str> = bintl.LocaleDataProvider.unit_pattern("en", "US", u, w, 5u8)
+                assert p_en.is_some()
+                let p_de: Option<str> = bintl.LocaleDataProvider.unit_pattern("de", "DE", u, w, 5u8)
+                assert p_de.is_some()
+            }
+            let uf_en: bintl.UnitFormatter = bintl.UnitFormatter.new(en, u, bintl.UnitOptions.new(.Short))?
+            assert uf_en.format(bintl.Number.from_i64(42i64)).contains("42")
+            let uf_de: bintl.UnitFormatter = bintl.UnitFormatter.new(de, u, bintl.UnitOptions.new(.Long))?
+            assert uf_de.format(bintl.Number.from_i64(42i64)).contains("42")
+        }
+
+        // Spot-check specific formatted outputs
+        let uf_c: bintl.UnitFormatter = bintl.UnitFormatter.new(en, "celsius", bintl.UnitOptions.new(.Short))?
+        assert uf_c.format(bintl.Number.from_i64(22i64)) == "22°C"
+        let uf_f: bintl.UnitFormatter = bintl.UnitFormatter.new(en, "fahrenheit", bintl.UnitOptions.new(.Short))?
+        assert uf_f.format(bintl.Number.from_i64(72i64)) == "72°F"
+        let uf_kph: bintl.UnitFormatter = bintl.UnitFormatter.new(en, "kilometer-per-hour", bintl.UnitOptions.new(.Short))?
+        assert uf_kph.format(bintl.Number.from_i64(100i64)) == "100 km/h"
+        let uf_mb: bintl.UnitFormatter = bintl.UnitFormatter.new(en, "megabyte", bintl.UnitOptions.new(.Short))?
+        assert uf_mb.format(bintl.Number.from_i64(256i64)) == "256 MB"
+        let uf_deg: bintl.UnitFormatter = bintl.UnitFormatter.new(en, "degree", bintl.UnitOptions.new(.Narrow))?
+        assert uf_deg.format(bintl.Number.from_i64(90i64)) == "90°"
+        let uf_pct: bintl.UnitFormatter = bintl.UnitFormatter.new(en, "percent", bintl.UnitOptions.new(.Short))?
+        assert uf_pct.format(bintl.Number.from_i64(50i64)) == "50%"
+
+        // All 96 core BIntl units present across Short, Long, Narrow
+        let core96: [str; 96] = bintl.UnitFormatter.units()
+        for u in core96 {
+            assert bintl.LocaleDataProvider.unit_pattern("en", "US", u, 0u8, 5u8).is_some()
+            assert bintl.LocaleDataProvider.unit_pattern("en", "US", u, 1u8, 5u8).is_some()
+            assert bintl.LocaleDataProvider.unit_pattern("en", "US", u, 2u8, 5u8).is_some()
+        }
+
+        // Unknown unit returns None
+        assert bintl.LocaleDataProvider.unit_pattern("en", "US", "furlongs-per-fortnight", 0u8, 5u8).is_none()
+    }
+}
+
+test "lf_from_pack_custom_2locale_roundtrip_and_root_fallback" {
+    let custom_pack: Vec<u8> = lf_build_custom_2locale_pack()
+    provide { bintl.GregorianCalendar, bintl.TimeZoneProvider.Utc, LocaleDataProvider.FromPack(custom_pack) } {
+        let de: bintl.Locale = bintl.parse_locale("de-DE")?
+        let ja: bintl.Locale = bintl.parse_locale("ja-JP")?
+        let fr: bintl.Locale = bintl.parse_locale("fr-FR")?
+        let n: bintl.Number = bintl.Number.parse("1234.5")?
+
+        // Bundled `de` overrides decimal/group, month, and display name
+        let nf_de: bintl.NumberFormatter = bintl.NumberFormatter.new(de, bintl.NumberOptions.default())?
+        assert nf_de.format(n) == "1.234,5"
+        assert bintl.LocaleDataProvider.month_name("de", 1u8, 1u8, false) == "Januar"
+        let dn_de: bintl.DisplayNames = bintl.DisplayNames.new(de, bintl.DisplayNamesOptions.default())
+        assert dn_de.territory("DE") == .Some("Deutschland")
+
+        // Bundled `ja` inherits decimal/group from `root` and overrides month + display name
+        let nf_ja: bintl.NumberFormatter = bintl.NumberFormatter.new(ja, bintl.NumberOptions.default())?
+        assert nf_ja.format(n) == "1,234.5"
+        assert bintl.LocaleDataProvider.month_name("ja", 1u8, 1u8, false) == "1月"
+        let dn_ja: bintl.DisplayNames = bintl.DisplayNames.new(ja, bintl.DisplayNamesOptions.default())
+        assert dn_ja.territory("DE") == .Some("ドイツ")
+
+        // Unbundled `fr` falls back cleanly to `root`
+        let nf_fr: bintl.NumberFormatter = bintl.NumberFormatter.new(fr, bintl.NumberOptions.default())?
+        assert nf_fr.format(n) == "1,234.5"
+        assert bintl.LocaleDataProvider.month_name("fr", 1u8, 1u8, false) == "January"
+        let dn_fr: bintl.DisplayNames = bintl.DisplayNames.new(fr, bintl.DisplayNamesOptions.default())
+        assert dn_fr.territory("DE") == .Some("Germany")
+    }
+
+    // Corrupt/empty pack falls back safely without trapping
+    let bad_pack: Vec<u8> = [0x01u8, 0x02u8]
+    provide { bintl.GregorianCalendar, bintl.TimeZoneProvider.Utc, LocaleDataProvider.FromPack(bad_pack) } {
+        let syms: bintl.NumberSymbols = bintl.LocaleDataProvider.number_symbols("en", "US")
+        assert syms.decimal == "."
+    }
+}

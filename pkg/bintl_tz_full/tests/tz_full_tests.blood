@@ -1,0 +1,276 @@
+namespace bintl_tz_full
+
+/// Builds a minimal valid RFC 8536 TZif v2 blob with fixed offset +03:45 (+13500 s) and
+/// abbreviation `"MEMTZ"` for verifying `SystemWithFallback` `MemFs` reads vs embedded fallback.
+priv fn build_synthetic_memtz_tzif() -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    // Emit both TZif v1 and v2 blocks (identical header + 1 ttinfo + "MEMTZ\0").
+    for _ in 0u64..2u64 {
+        b.push_str("TZif2")
+        for _ in 0u64..15u64 {
+            b.push_byte(0u8)
+        }
+        // isutcnt=0, isstdcnt=0, leapcnt=0, timecnt=0, typecnt=1, charcnt=6 (big-endian u32)
+        b.push_u32_be(0u32)
+        b.push_u32_be(0u32)
+        b.push_u32_be(0u32)
+        b.push_u32_be(0u32)
+        b.push_u32_be(1u32)
+        b.push_u32_be(6u32)
+        // ttinfo: utoff=+13500 (0x000034bc), isdst=0, desigidx=0
+        b.push_u32_be(13500u32)
+        b.push_byte(0u8)
+        b.push_byte(0u8)
+        // abbrev: "MEMTZ\0"
+        b.push_str("MEMTZ")
+        b.push_byte(0u8)
+    }
+    b.push_str("\nMEMTZ-3:45\n")
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv layer EmptyTestEnv: std.sys.Env {
+    fn var(_name: str) -> Option<str> { .None }
+    fn var_bytes(_name: str) -> Option<std.bytes.Bytes> { .None }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [] }
+    fn arg(_i: u64) -> Option<str> { .None }
+    fn arg_bytes(_i: u64) -> Option<std.bytes.Bytes> { .None }
+    fn hostname() -> str fails { std.sys.IoError } { "test-host" }
+}
+
+priv layer FixedTzEnv(tz_val: str): std.sys.Env {
+    fn var(name: str) -> Option<str> {
+        if name == "TZ" { .Some(tz_val.clone()) } else { .None }
+    }
+    fn var_bytes(name: str) -> Option<std.bytes.Bytes> {
+        if name == "TZ" {
+            let b: std.bytes.Bytes = std.bytes.Bytes.new()
+            b.push_str(tz_val)
+            .Some(b)
+        } else {
+            .None
+        }
+    }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [] }
+    fn arg(_i: u64) -> Option<str> { .None }
+    fn arg_bytes(_i: u64) -> Option<std.bytes.Bytes> { .None }
+    fn hostname() -> str fails { std.sys.IoError } { "test-host" }
+}
+
+test "tzdb compressed payload stays well under 180 KB budget" {
+    assert TZDB_PACKED_BYTES.len() > 10000u64
+    assert TZDB_PACKED_BYTES.len() <= 180000u64
+    assert TZDB_NAMES.len() >= 590u64
+    assert TZDB_CANONICAL_SORTED.len() >= 400u64
+}
+
+test "IanaFull historical DST across Americas Europe Asia Australia Southern Hemisphere and pre-1970" {
+    provide { TimeZoneProvider.IanaFull } {
+        // Americas: America/New_York modern, pre-2007 DST rule (2006-03-20 was still EST), pre-1970.
+        let ny_win: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("America/New_York", 1705320000i64)?
+        assert ny_win.offset_secs == -18000i32 && !ny_win.is_dst
+
+        let ny_sum: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("America/New_York", 1721044800i64)?
+        assert ny_sum.offset_secs == -14400i32 && ny_sum.is_dst
+
+        // Pre-2007 US DST rule: March 20, 2006 was still EST (-05:00).
+        let ny_2006: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("America/New_York", 1142856000i64)?
+        assert ny_2006.offset_secs == -18000i32 && !ny_2006.is_dst
+
+        // Pre-1970 America/New_York (1969 winter EST vs 1969 summer EDT).
+        let ny_1969_w: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("America/New_York", -30283200i64)?
+        assert ny_1969_w.offset_secs == -18000i32 && !ny_1969_w.is_dst
+
+        let ny_1969_s: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("America/New_York", -14644800i64)?
+        assert ny_1969_s.offset_secs == -14400i32 && ny_1969_s.is_dst
+
+        // Case-insensitive & alias resolution (hits Zstd chunk cache on repeat lookup).
+        let ny_alias: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("us/eastern", 1721044800i64)?
+        assert ny_alias.offset_secs == -14400i32 && ny_alias.is_dst
+        assert bintl.TimeZoneProvider.canonicalize_zone("us/eastern")? == "America/New_York"
+        assert bintl.TimeZoneProvider.canonicalize_zone("america/buenos_aires")? == "America/Argentina/Buenos_Aires"
+
+        // Europe/Dublin rearguard: winter is GMT (0, is_dst=false), summer is IST (+3600, is_dst=true).
+        let dub_win: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Europe/Dublin", 1768478400i64)?
+        assert dub_win.offset_secs == 0i32 && !dub_win.is_dst
+
+        let dub_sum: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Europe/Dublin", 1784116800i64)?
+        assert dub_sum.offset_secs == 3600i32 && dub_sum.is_dst
+
+        // Europe/London pre-1970 permanent BST experiment (1969-01-15 = +01:00).
+        let lon_1969: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Europe/London", -30283200i64)?
+        assert lon_1969.offset_secs == 3600i32
+
+        // Europe/Kyiv & Europe/Zagreb aliases.
+        assert bintl.TimeZoneProvider.canonicalize_zone("Europe/Kiev")? == "Europe/Kyiv"
+        assert bintl.TimeZoneProvider.canonicalize_zone("europe/zagreb")? == "Europe/Zagreb"
+
+        // Asia: Tokyo 1950 post-war DST (+10:00) vs 2026 (+09:00), Shanghai 1986 DST (+09:00),
+        // Kolkata (+05:30, alias Asia/Calcutta), Kathmandu (+05:45).
+        let tok_1950: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Asia/Tokyo", -615470400i64)?
+        assert tok_1950.offset_secs == 36000i32 && tok_1950.is_dst
+
+        let tok_2026: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Asia/Tokyo", 1782907200i64)?
+        assert tok_2026.offset_secs == 32400i32 && !tok_2026.is_dst
+
+        let sha_1986: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Asia/Shanghai", 520603200i64)?
+        assert sha_1986.offset_secs == 32400i32 && sha_1986.is_dst
+
+        let kol: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Asia/Calcutta", 1768478400i64)?
+        assert kol.offset_secs == 19800i32 && !kol.is_dst
+        assert bintl.TimeZoneProvider.canonicalize_zone("Asia/Calcutta")? == "Asia/Kolkata"
+
+        let ktm: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Asia/Kathmandu", 1768478400i64)?
+        assert ktm.offset_secs == 20700i32 && !ktm.is_dst
+
+        // Australia & Southern Hemisphere: Sydney, Lord Howe (30-min DST), Auckland, Sao Paulo (2018 DST vs 2026 no DST).
+        let syd_jan: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Australia/Sydney", 1768478400i64)?
+        assert syd_jan.offset_secs == 39600i32 && syd_jan.is_dst
+
+        let syd_jul: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Australia/Sydney", 1784116800i64)?
+        assert syd_jul.offset_secs == 36000i32 && !syd_jul.is_dst
+
+        let lh_jan: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Australia/Lord_Howe", 1768478400i64)?
+        assert lh_jan.offset_secs == 39600i32 && lh_jan.is_dst
+
+        let lh_jul: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Australia/Lord_Howe", 1784116800i64)?
+        assert lh_jul.offset_secs == 37800i32 && !lh_jul.is_dst
+
+        let akl_jan: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Pacific/Auckland", 1768478400i64)?
+        assert akl_jan.offset_secs == 46800i32 && akl_jan.is_dst
+
+        let akl_jul: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Pacific/Auckland", 1784116800i64)?
+        assert akl_jul.offset_secs == 43200i32 && !akl_jul.is_dst
+
+        let sp_2018: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("America/Sao_Paulo", 1516017600i64)?
+        assert sp_2018.offset_secs == -7200i32 && sp_2018.is_dst
+
+        let sp_2026: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("America/Sao_Paulo", 1768478400i64)?
+        assert sp_2026.offset_secs == -10800i32 && !sp_2026.is_dst
+    }
+}
+
+test "IanaFull Etc/GMT fixed offsets and DateTime integration" {
+    provide { TimeZoneProvider.IanaFull } {
+        // POSIX-inverted Etc/GMT±*
+        assert bintl.TimeZoneProvider.resolve_offset("Etc/GMT+5", 0i64)?.offset_secs == -18000i32
+        assert bintl.TimeZoneProvider.resolve_offset("Etc/GMT-9", 0i64)?.offset_secs == 32400i32
+        assert bintl.TimeZoneProvider.resolve_offset("Etc/GMT-14", 0i64)?.offset_secs == 50400i32
+        assert bintl.TimeZoneProvider.resolve_offset("Etc/GMT+12", 0i64)?.offset_secs == -43200i32
+
+        // Fixed offsets including GMT+10:30 and Unicode minus U+2212 (−05:30).
+        assert bintl.TimeZoneProvider.resolve_offset("GMT+10:30", 0i64)?.offset_secs == 37800i32
+        assert bintl.TimeZoneProvider.resolve_offset("−05:30", 0i64)?.offset_secs == -19800i32
+        assert bintl.TimeZoneProvider.resolve_offset("+05:30", 0i64)?.offset_secs == 19800i32
+        assert bintl.TimeZoneProvider.resolve_offset("-0400", 0i64)?.offset_secs == -14400i32
+
+        // UTC/GMT canonicalization.
+        assert bintl.TimeZoneProvider.canonicalize_zone("Etc/UTC")? == "UTC"
+        assert bintl.TimeZoneProvider.canonicalize_zone("GMT")? == "UTC"
+        assert bintl.TimeZoneProvider.canonicalize_zone("Etc/GMT+5")? == "Etc/GMT+5"
+
+        // Unknown zone fails cleanly with IntlError.
+        assert (try bintl.TimeZoneProvider.resolve_offset("Mars/Olympus_Mons", 0i64)).is_err()
+
+        // Integration with bintl.DateTime.from_instant_in_zone.
+        let dt_akl: bintl.DateTime = bintl.DateTime.from_instant_in_zone("2026-01-15T12:00:00Z", "Pacific/Auckland")?
+        assert dt_akl.year == 2026i32 && dt_akl.month == 1u8 && dt_akl.day == 16u8 && dt_akl.hour == 1u8
+    }
+}
+
+test "supported_time_zones returns strictly code-unit sorted canonical list" {
+    provide { TimeZoneProvider.IanaFull } {
+        let zones: Vec<str> = bintl.TimeZoneProvider.supported_time_zones()
+        assert zones.len() >= 400u64
+
+        // Strictly ascending UTF-16 / ASCII code-unit order (proves sorted + zero duplicates).
+        for i in 1u64..zones.len() {
+            assert std.text.cmp(zones[i - 1u64], zones[i]) == .Less
+        }
+
+        // Required canonical IDs present.
+        assert zones.contains("Asia/Kolkata")
+        assert zones.contains("Europe/Kyiv")
+        assert zones.contains("Europe/Zagreb")
+        assert zones.contains("America/New_York")
+        assert zones.contains("Pacific/Auckland")
+        assert zones.contains("UTC")
+
+        // Legacy aliases excluded from canonical list.
+        assert !zones.contains("Asia/Calcutta")
+        assert !zones.contains("Europe/Kiev")
+        assert !zones.contains("US/Eastern")
+        assert !zones.contains("Etc/UTC")
+    }
+}
+
+test "windows_tz_to_iana maps Windows IDs and territory overrides" {
+    // Default world ("001") mappings (modernized canonical IANA names).
+    assert windows_tz_to_iana("Eastern Standard Time", .None) == .Some("America/New_York")
+    assert windows_tz_to_iana("Pacific Standard Time", .None) == .Some("America/Los_Angeles")
+    assert windows_tz_to_iana("India Standard Time", .None) == .Some("Asia/Kolkata")
+    assert windows_tz_to_iana("FLE Standard Time", .None) == .Some("Europe/Kyiv")
+    assert windows_tz_to_iana("GMT Standard Time", .None) == .Some("Europe/London")
+    assert windows_tz_to_iana("Tokyo Standard Time", .None) == .Some("Asia/Tokyo")
+    assert windows_tz_to_iana("UTC", .None) == .Some("UTC")
+
+    // Territory overrides.
+    assert windows_tz_to_iana("Eastern Standard Time", .Some("CA")) == .Some("America/Toronto")
+    assert windows_tz_to_iana("Eastern Standard Time", .Some("ca")) == .Some("America/Toronto")
+    assert windows_tz_to_iana("Eastern Standard Time", .Some("BS")) == .Some("America/Nassau")
+    assert windows_tz_to_iana("Central European Standard Time", .Some("HR")) == .Some("Europe/Zagreb")
+    assert windows_tz_to_iana("Central Europe Standard Time", .Some("CZ")) == .Some("Europe/Prague")
+    assert windows_tz_to_iana("W. Europe Standard Time", .Some("CH")) == .Some("Europe/Zurich")
+    assert windows_tz_to_iana("W. Europe Standard Time", .Some("DE")) == .Some("Europe/Berlin")
+
+    // Unknown territory falls back cleanly to "001" default.
+    assert windows_tz_to_iana("Eastern Standard Time", .Some("XX")) == .Some("America/New_York")
+
+    // Unknown Windows TZ ID returns None.
+    assert windows_tz_to_iana("Not A Real Windows Zone", .None) == .None
+}
+
+test "SystemWithFallback reads MemFs zoneinfo canonicalizes aliases and falls back to IanaFull" {
+    provide { std.sys.MemFs, EmptyTestEnv } {
+        std.sys.Fs.make_dir_all("/usr/share/zoneinfo/America")?
+        std.sys.Fs.make_dir_all("/etc")?
+        let synthetic: Vec<u8> = build_synthetic_memtz_tzif()
+        std.sys.Fs.write("/usr/share/zoneinfo/America/New_York", synthetic)?
+        std.sys.write_text("/etc/timezone", "Europe/Zagreb\n")?
+
+        // 1. Auto-detected local zone from /etc/timezone via MemFs.
+        provide { TimeZoneProvider.SystemWithFallback(.None) } {
+            assert bintl.TimeZoneProvider.local_time_zone() == "Europe/Zagreb"
+
+            // Both canonical "America/New_York" and alias "US/Eastern" canonicalize first
+            // and read the synthetic +03:45 "MEMTZ" file from MemFs!
+            let direct: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("America/New_York", 1768478400i64)?
+            assert direct.offset_secs == 13500i32 && direct.abbrev == "MEMTZ"
+
+            let via_alias: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("US/Eastern", 1768478400i64)?
+            assert via_alias.offset_secs == 13500i32 && via_alias.abbrev == "MEMTZ"
+
+            // Zone absent from MemFs falls back seamlessly to embedded IanaFull.
+            let dub_sum: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("Europe/Dublin", 1784116800i64)?
+            assert dub_sum.offset_secs == 3600i32 && dub_sum.is_dst
+        }
+
+        // 2. Explicit local_zone override (accepting Windows TZ ID or IANA alias).
+        provide { TimeZoneProvider.SystemWithFallback(.Some("India Standard Time")) } {
+            assert bintl.TimeZoneProvider.local_time_zone() == "Asia/Kolkata"
+        }
+
+        provide { TimeZoneProvider.SystemWithFallback(.Some("Europe/Kiev")) } {
+            assert bintl.TimeZoneProvider.local_time_zone() == "Europe/Kyiv"
+        }
+    }
+
+    // 3. TZ environment variable snapshot via detect_system_time_zone (including POSIX leading ':' prefix).
+    provide { std.sys.MemFs, FixedTzEnv(":Asia/Calcutta") } {
+        let tz_from_env: str = detect_system_time_zone()
+        assert tz_from_env == "Asia/Kolkata"
+        provide { TimeZoneProvider.SystemWithFallback(.Some(tz_from_env)) } {
+            assert bintl.TimeZoneProvider.local_time_zone() == "Asia/Kolkata"
+        }
+    }
+}

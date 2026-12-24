@@ -1,0 +1,163 @@
+namespace bintl_tz_full
+
+priv fn extract_after_zoneinfo(link_target: str) -> Option<str> {
+    let marker: str = "zoneinfo/"
+    let pos: u64 = link_target.find(marker) catch { NotFound { .. } => return .None }
+    let start: u64 = pos + marker.len()
+    if start >= link_target.len() { return .None }
+    let tail_view: view str = link_target[start..]
+    let raw: str = tail_view.trim()
+    if raw.starts_with("posix/") && raw.len() > 6u64 {
+        let sub: view str = raw[6u64..]
+        return .Some(sub.to_owned())
+    }
+    if raw.starts_with("right/") && raw.len() > 6u64 {
+        let sub: view str = raw[6u64..]
+        return .Some(sub.to_owned())
+    }
+    if raw.is_empty() { .None } else { .Some(raw) }
+}
+
+priv fn normalize_detected_zone(raw: str) -> Option<str> {
+    let trimmed: str = raw.trim()
+    if trimmed.is_empty() { return .None }
+    let candidate: str = if trimmed.starts_with(":") && trimmed.len() > 1u64 {
+        let rest: view str = trimmed[1u64..]
+        rest.trim()
+    } else {
+        trimmed
+    }
+    if candidate.is_empty() { return .None }
+    if canonicalize_iana_zone(candidate) is .Some(canon) {
+        return .Some(canon)
+    }
+    if windows_tz_to_iana(candidate, .None) is .Some(iana) {
+        return .Some(iana)
+    }
+    if bintl.canonicalize_fixed_offset_zone(candidate) is .Some(canon) {
+        return .Some(canon)
+    }
+    .None
+}
+
+/// Snapshots the host's local time zone from `std.sys.Env` (`TZ`) and `std.sys.Fs`
+/// (`/etc/localtime` symlink, `/etc/timezone`), falling back to `"UTC"`.
+/// Pass the result to `TimeZoneProvider.SystemWithFallback(.Some(detect_system_time_zone()))`
+/// when `TZ` environment variable detection is desired (since `std.sys.Env` is not `shareable`
+/// and cannot appear in a `shareable service` layer's `needs`).
+pub fn detect_system_time_zone() -> str needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("TZ") is .Some(tz_env) {
+        if normalize_detected_zone(tz_env) is .Some(canon) {
+            return canon
+        }
+    }
+    snapshot_fs_local_zone(.None)
+}
+
+/// Snapshots the local time zone during `SystemWithFallback` layer initialization using
+/// `local_zone` override or `shareable` `std.sys.Fs` (`/etc/localtime` symlink, `/etc/timezone`):
+///   1. Explicit `local_zone` override (IANA name, alias, fixed offset, or Windows TZ ID).
+///   2. `/etc/localtime` symlink target (`/usr/share/zoneinfo/...`, `/var/db/timezone/zoneinfo/...`).
+///   3. `/etc/timezone` text file.
+///   4. Fallback `"UTC"`.
+priv fn snapshot_fs_local_zone(local_zone: Option<str>) -> str needs { std.sys.Fs } {
+    if local_zone is .Some(explicit) {
+        if normalize_detected_zone(explicit) is .Some(canon) {
+            return canon
+        }
+        let trimmed: str = explicit.trim()
+        if !trimmed.is_empty() {
+            return trimmed
+        }
+    }
+
+    let link_res: Result<str, std.sys.IoError> = try std.sys.Fs.read_link("/etc/localtime")
+    if link_res is .Ok(target) {
+        if extract_after_zoneinfo(target) is .Some(rel_zone) {
+            if normalize_detected_zone(rel_zone) is .Some(canon) {
+                return canon
+            }
+        }
+    }
+
+    let tz_file_res: Result<std.bytes.Bytes, std.sys.IoError> = try std.sys.Fs.read_regular_bounded("/etc/timezone", 256u64)
+    if tz_file_res is .Ok(raw_bytes) {
+        let text_res: Result<str, std.Malformed> = try raw_bytes.to_str()
+        if text_res is .Ok(text) {
+            if normalize_detected_zone(text) is .Some(canon) {
+                return canon
+            }
+        }
+    }
+
+    "UTC"
+}
+
+priv fn try_read_system_tzif(canon_name: str, unix_secs: i64) -> Option<bintl.ZoneOffsetInfo> needs { std.sys.Fs } {
+    if !time.is_valid_zone_name(canon_name) {
+        return .None
+    }
+    let dirs: [str; 2] = ["/usr/share/zoneinfo", "/var/db/timezone/zoneinfo"]
+    for dir in dirs {
+        let path: str = "${dir}/${canon_name}"
+        let read_res: Result<std.bytes.Bytes, std.sys.IoError> = try std.sys.Fs.read_regular_bounded(path, time.MAX_TZIF_BYTES)
+        if read_res is .Ok(bytes) {
+            let parsed: Result<time.TimeZone, time.TzError> = try time.TimeZone.parse(bytes.view_of())
+            if parsed is .Ok(tz) {
+                let info: time.ZoneInfo = tz.offset_at(unix_secs)
+                return .Some(bintl.ZoneOffsetInfo {
+                    offset_secs: info.offset_secs
+                    is_dst: info.is_dst
+                    abbrev: info.abbrev
+                })
+            }
+        }
+    }
+    .None
+}
+
+priv fn resolve_system_or_embedded(
+    cache: Shared<Mutex<Map<u16, Vec<u8>>>>,
+    zone: str,
+    unix_secs: i64,
+) -> bintl.ZoneOffsetInfo needs { std.sys.Fs } fails { bintl.IntlError } {
+    if bintl_tz.parse_fixed_offset_zone(zone) is .Some(fixed) {
+        return fixed
+    }
+
+    // Canonicalize aliases via the embedded table before touching `/usr/share/zoneinfo`,
+    // and read via `Fs.read_regular_bounded` (following symlinks safely, avoiding `O_NOFOLLOW`).
+    let lookup_name: str = canonicalize_iana_zone(zone) ?? zone.clone()
+    if try_read_system_tzif(lookup_name, unix_secs) is .Some(sys_info) {
+        return sys_info
+    }
+
+    // Fall back to embedded chunked Zstd TZDB.
+    resolve_iana_with_cache(cache, zone, unix_secs)?
+}
+
+/// Host-aware `TimeZoneProvider` preferring live system TZif files under `/usr/share/zoneinfo`
+/// (or `/var/db/timezone/zoneinfo` on macOS) and falling back cleanly to the embedded `IanaFull`
+/// database. Snapshots `local_zone` / `/etc/localtime` / `/etc/timezone` at layer init (call
+/// `detect_system_time_zone()` for `TZ` env var detection and pass `.Some(...)` into `local_zone`).
+/// Windows hosts can pass a Windows TZ ID (mapped via `windows_tz_to_iana`) directly in `local_zone`.
+pub layer TimeZoneProvider.SystemWithFallback(local_zone: Option<str>): bintl.TimeZoneProvider needs { std.sys.Fs } {
+    let detected_local: str = snapshot_fs_local_zone(local_zone)
+    let cache: Shared<Mutex<Map<u16, Vec<u8>>>> = Shared.new(Mutex.new(Map.new()))
+
+    fn resolve_offset(zone: str, unix_secs: i64) -> bintl.ZoneOffsetInfo fails { bintl.IntlError } {
+        resolve_system_or_embedded(cache, zone, unix_secs)?
+    }
+
+    fn canonicalize_zone(zone: str) -> str fails { bintl.IntlError } {
+        canonicalize_iana_or_fixed(zone)?
+    }
+
+    fn supported_time_zones() -> Vec<str> {
+        iana_supported_time_zones()
+    }
+
+    fn local_time_zone() -> str {
+        detected_local.clone()
+    }
+}

@@ -1,7 +1,11 @@
 namespace bintl_calendars
 
-priv fn fmt_cal(tag: str, options: bintl.DateTimeOptions, value: bintl.DateTime) -> str needs { bintl.CalendarSystem } fails { bintl.IntlError } {
+priv fn fmt_cal(tag: str, options: bintl.DateTimeOptions, value: bintl.DateTime) -> str needs { bintl.CalendarSystem, bintl.LocaleDataProvider } fails { bintl.IntlError } {
     bintl.DateTimeFormatter.new(bintl.parse_locale(tag)?, options)?.format(value)?
+}
+
+priv fn project_cal(tag: str, value: bintl.DateTime) -> Option<bintl.CalendarDate> needs { bintl.CalendarSystem } fails { bintl.IntlError } {
+    bintl.CalendarSystem.project_calendar_date(bintl.parse_locale(tag)?, value)?
 }
 
 priv fn moment() -> bintl.DateTime fails { bintl.IntlError } {
@@ -9,7 +13,7 @@ priv fn moment() -> bintl.DateTime fails { bintl.IntlError } {
 }
 
 test "other calendars" {
-    provide { NonGregorianCalendars } {
+    provide { NonGregorianCalendars, bintl.LocaleDataProvider.Core } {
         let m: bintl.DateTime = moment()?
         // Thai uses the Buddhist era (2026 + 543 = 2569).
         assert fmt_cal("th-TH", bintl.DateTimeOptions.date(.Long), m)?.contains("2569")
@@ -29,6 +33,29 @@ test "hebrew conversion unit tests" {
     assert to_hebrew(2026i32, 10u8, 27u8) == .Some((5787i32, 8u8, 16u8, true))
     assert to_hebrew(2024i32, 3u8, 20u8) == .Some((5784i32, 13u8, 10u8, true))
     assert to_hebrew(1970i32, 1u8, 1u8) == .Some((5730i32, 10u8, 23u8, true))
+
+    // Adar I (leap month) vs Adar II in Hebrew leap year 5784.
+    provide { NonGregorianCalendars } {
+        let .Some(adar1) = project_cal("en-US-u-ca-hebrew", bintl.DateTime.date(2024i32, 2u8, 10u8)?)? else {
+            assert false
+            return
+        }
+        assert adar1.year == 5784i32
+        assert adar1.month == 12u8
+        assert adar1.day == 1u8
+        assert adar1.is_leap_month
+        assert adar1.month_name_long == "Adar I"
+
+        let .Some(adar2) = project_cal("en-US-u-ca-hebrew", bintl.DateTime.date(2024i32, 3u8, 11u8)?)? else {
+            assert false
+            return
+        }
+        assert adar2.year == 5784i32
+        assert adar2.month == 13u8
+        assert adar2.day == 1u8
+        assert !adar2.is_leap_month
+        assert adar2.month_name_long == "Adar II"
+    }
 }
 
 test "persian and japanese era conversions" {
@@ -51,7 +78,7 @@ test "persian and japanese era conversions" {
     assert heisei.name_ja == "平成"
     assert hy == 31i32
 
-    provide { NonGregorianCalendars } {
+    provide { NonGregorianCalendars, bintl.LocaleDataProvider.Core } {
         let greg: str = fmt_cal("th-TH-u-ca-gregory", bintl.DateTimeOptions.date(.Long), moment()?)?
         assert greg.contains("2026")
         let time_only: str = fmt_cal("th-TH", bintl.DateTimeOptions.time(.Short), moment()?)?
@@ -61,5 +88,163 @@ test "persian and japanese era conversions" {
         assert dt_both.contains("15:45")
         let jp_gannen: str = fmt_cal("ja-JP-u-ca-japanese", bintl.DateTimeOptions.date(.Long), bintl.DateTime.date(2019i32, 5u8, 1u8)?)?
         assert jp_gannen.contains("令和元")
+    }
+}
+
+test "roc coptic ethiopic ethioaa indian arithmetic calendars" {
+    // ROC (Minguo & B.R.O.C.) verified against V8.
+    assert to_roc(1912i32, 1u8, 1u8) == (1i32, 1u8, 1u8, false)
+    assert to_roc(1911i32, 12u8, 31u8) == (1i32, 12u8, 31u8, true)
+    assert to_roc(1910i32, 1u8, 1u8) == (2i32, 1u8, 1u8, true)
+    assert to_roc(2026i32, 10u8, 27u8) == (115i32, 10u8, 27u8, false)
+
+    // Coptic (epagomenal month 13: 6 days in leap year 1739, 5 days in common year 1740).
+    assert to_coptic(2023i32, 9u8, 11u8) == (1739i32, 13u8, 6u8)
+    assert to_coptic(2023i32, 9u8, 12u8) == (1740i32, 1u8, 1u8)
+    assert to_coptic(2024i32, 9u8, 10u8) == (1740i32, 13u8, 5u8)
+    assert to_coptic(2026i32, 10u8, 27u8) == (1743i32, 2u8, 17u8)
+
+    // Ethiopic & Ethioaa (epagomenal Pagumen day 6 + Amete Alem offset +5500).
+    assert to_ethiopic(2023i32, 9u8, 11u8) == (2015i32, 13u8, 6u8, false)
+    assert to_ethiopic(2023i32, 9u8, 12u8) == (2016i32, 1u8, 1u8, false)
+    assert to_ethiopic(2026i32, 10u8, 27u8) == (2019i32, 2u8, 17u8, false)
+    assert to_ethioaa(2023i32, 9u8, 11u8) == (7515i32, 13u8, 6u8)
+    assert to_ethioaa(2026i32, 10u8, 27u8) == (7519i32, 2u8, 17u8)
+
+    // Indian National (Śaka): leap year 2024 starts March 21; non-leap 2025 starts March 22.
+    assert to_indian(2024i32, 3u8, 20u8) == (1945i32, 12u8, 30u8)
+    assert to_indian(2024i32, 3u8, 21u8) == (1946i32, 1u8, 1u8)
+    assert to_indian(2025i32, 3u8, 21u8) == (1946i32, 12u8, 30u8)
+    assert to_indian(2025i32, 3u8, 22u8) == (1947i32, 1u8, 1u8)
+    assert to_indian(2026i32, 10u8, 27u8) == (1948i32, 8u8, 5u8)
+}
+
+test "islamic civil tbla and umalqura calendars" {
+    // Tabular Islamic Civil (Friday epoch) vs Astronomical (Thursday epoch, +1 day).
+    assert to_islamic_civil(1970i32, 1u8, 1u8) == (1389i32, 10u8, 22u8)
+    assert to_islamic_tbla(1970i32, 1u8, 1u8) == (1389i32, 10u8, 23u8)
+    assert to_islamic_civil(2026i32, 10u8, 27u8) == (1448i32, 5u8, 15u8)
+    assert to_islamic_tbla(2026i32, 10u8, 27u8) == (1448i32, 5u8, 16u8)
+
+    // Umm al-Qura bit-packed 1300..=1600 AH verified against Node 24 V8.
+    assert to_islamic_umalqura(1882i32, 11u8, 12u8) == (1300i32, 1u8, 1u8)
+    assert to_islamic_umalqura(2024i32, 3u8, 11u8) == (1445i32, 9u8, 1u8)
+    assert to_islamic_umalqura(2024i32, 4u8, 10u8) == (1445i32, 10u8, 1u8)
+    assert to_islamic_umalqura(2026i32, 10u8, 27u8) == (1448i32, 5u8, 16u8)
+    assert to_islamic_umalqura(2174i32, 10u8, 1u8) == (1600i32, 11u8, 4u8)
+
+    // Outside 1300..=1600 AH falls back cleanly to islamic-civil.
+    assert to_islamic_umalqura(1800i32, 1u8, 1u8) == to_islamic_civil(1800i32, 1u8, 1u8)
+    assert to_islamic_umalqura(2200i32, 1u8, 1u8) == to_islamic_civil(2200i32, 1u8, 1u8)
+}
+
+test "chinese and dangi calendars packed and pingqi fallback" {
+    // 1900..=2100 packed table boundaries & leap months verified against Node 24 V8.
+    let c1900: EastAsianDate = to_chinese(1900i32, 1u8, 31u8)
+    assert c1900.related_iso_year == 1900i32
+    assert c1900.month == 1u8 && !c1900.is_leap_month && c1900.day == 1u8
+
+    // 2023 leap month 2 (gui-mao, cycle year 40).
+    let c2023: EastAsianDate = to_chinese(2023i32, 3u8, 22u8)
+    assert c2023.related_iso_year == 2023i32
+    assert c2023.cycle_year == 40i32
+    assert c2023.month == 2u8 && c2023.is_leap_month && c2023.day == 1u8
+
+    let d2023: EastAsianDate = to_dangi(2023i32, 3u8, 22u8)
+    assert d2023.related_iso_year == 2023i32
+    assert d2023.month == 2u8 && d2023.is_leap_month && d2023.day == 1u8
+
+    // 2025 leap month 6.
+    let c2025: EastAsianDate = to_chinese(2025i32, 7u8, 25u8)
+    assert c2025.related_iso_year == 2025i32
+    assert c2025.month == 6u8 && c2025.is_leap_month && c2025.day == 1u8
+
+    // 2026-10-27 diverges between Chinese (UTC+8 => day 18) and Dangi (UTC+9 => day 17)!
+    let c2026: EastAsianDate = to_chinese(2026i32, 10u8, 27u8)
+    assert c2026.related_iso_year == 2026i32
+    assert c2026.cycle_year == 43i32
+    assert c2026.month == 9u8 && !c2026.is_leap_month && c2026.day == 18u8
+
+    let d2026: EastAsianDate = to_dangi(2026i32, 10u8, 27u8)
+    assert d2026.related_iso_year == 2026i32
+    assert d2026.cycle_year == 43i32
+    assert d2026.month == 9u8 && !d2026.is_leap_month && d2026.day == 17u8
+
+    // 2100 boundary inside packed table.
+    let c2100: EastAsianDate = to_chinese(2100i32, 2u8, 9u8)
+    assert c2100.related_iso_year == 2100i32
+    assert c2100.month == 1u8 && !c2100.is_leap_month && c2100.day == 1u8
+
+    // Outside 1900..=2100: integer-only píngqì fallback produces valid lunisolar dates.
+    let c1850: EastAsianDate = to_chinese(1850i32, 6u8, 15u8)
+    assert c1850.related_iso_year == 1850i32
+    assert c1850.month >= 1u8 && c1850.month <= 12u8
+    assert c1850.day >= 1u8 && c1850.day <= 30u8
+
+    let d2150: EastAsianDate = to_dangi(2150i32, 7u8, 4u8)
+    assert d2150.related_iso_year == 2150i32
+    assert d2150.month >= 1u8 && d2150.month <= 12u8
+    assert d2150.day >= 1u8 && d2150.day <= 30u8
+}
+
+test "all 16 ECMA-402 calendars project and format" {
+    provide { NonGregorianCalendars, bintl.LocaleDataProvider.Core } {
+        let m: bintl.DateTime = moment()?
+        let cals: [str; 16] = [
+            "iso8601", "gregory", "buddhist", "japanese",
+            "hebrew", "persian", "roc", "coptic",
+            "ethiopic", "ethioaa", "indian", "islamic-civil",
+            "islamic-tbla", "islamic-umalqura", "chinese", "dangi",
+        ]
+        for cal in cals {
+            let tag: str = "en-US-u-ca-$cal"
+            let .Some(cd) = project_cal(tag, m)? else {
+                assert false
+                return
+            }
+            assert cd.calendar == cal
+            assert cd.day >= 1u8 && cd.day <= 31u8
+            assert cd.month >= 1u8 && cd.month <= 13u8
+            assert !cd.month_name_long.is_empty()
+            let formatted: str = fmt_cal(tag, bintl.DateTimeOptions.date(.Long), m)?
+            assert !formatted.is_empty()
+        }
+
+        // ISO 8601 short date renders YYYY-MM-DD.
+        let iso_short: str = fmt_cal("en-US-u-ca-iso8601", bintl.DateTimeOptions.date(.Short), m)?
+        assert iso_short == "2026-10-27"
+
+        // ROC pre-1912 uses B.R.O.C. era.
+        let .Some(broc) = project_cal("en-US-u-ca-roc", bintl.DateTime.date(1911i32, 12u8, 31u8)?)? else {
+            assert false
+            return
+        }
+        assert broc.era == "B.R.O.C."
+        assert broc.year == 1i32
+
+        // Chinese & Dangi localized projection (zh / ko).
+        let .Some(zh_leap) = project_cal("zh-CN-u-ca-chinese", bintl.DateTime.date(2023i32, 3u8, 22u8)?)? else {
+            assert false
+            return
+        }
+        assert zh_leap.era == "癸卯"
+        assert zh_leap.month_name_long == "闰二月"
+        assert zh_leap.is_leap_month
+
+        let .Some(ko_leap) = project_cal("ko-KR-u-ca-dangi", bintl.DateTime.date(2023i32, 3u8, 22u8)?)? else {
+            assert false
+            return
+        }
+        assert ko_leap.era == "계묘"
+        assert ko_leap.month_name_long == "윤2월"
+        assert ko_leap.is_leap_month
+
+        // Calendar aliases canonicalize cleanly.
+        let .Some(alias_c) = project_cal("en-US-u-ca-islamicc", m)? else {
+            assert false
+            return
+        }
+        assert alias_c.calendar == "islamic-civil"
+        assert alias_c.day == 15u8
     }
 }

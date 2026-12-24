@@ -1,0 +1,54 @@
+namespace bintl_calendars
+
+priv fn umalqura_year_len(mask: u16) -> u32 {
+    let extra: u32 = 0u32
+    for m in 0u16..12u16 {
+        if ((mask >> m) & 1u16) != 0u16 {
+            extra += 1u32
+        }
+    }
+    348u32 + extra
+}
+
+/// Converts a proleptic Gregorian date to Umm al-Qura Hijri (`islamic-umalqura`)
+/// `(year, month, day)`. Uses the bit-packed table for 1300–1600 AH (verified against
+/// Node 24 V8 `Intl.DateTimeFormat`) and falls back to `islamic-civil` outside that range.
+pub fn to_islamic_umalqura(year: i32, month: u8, day: u8) -> (i32, u8, u8) {
+    let days: i64 = bintl.days_from_civil(year, month, day)
+    if days < UMALQURA_START_DAYS || days >= UMALQURA_END_DAYS {
+        return to_islamic_civil(year, month, day)
+    }
+    let rel: u32 = (days - UMALQURA_START_DAYS).to_u32()
+
+    // Jump to the 32-year checkpoint block containing `rel`.
+    let block: u64 = 0u64
+    for i in 1u64..10u64 {
+        if UMALQURA_CHECKPOINTS[i] <= rel {
+            block = i
+        } else {
+            break
+        }
+    }
+    let idx: u64 = block * 32u64
+    let cur: u32 = UMALQURA_CHECKPOINTS[block]
+    while idx < 301u64 {
+        let mask: u16 = UMALQURA_YEAR_MASKS[idx]
+        let ylen: u32 = umalqura_year_len(mask)
+        if cur + ylen > rel {
+            let rem: u32 = rel - cur
+            for m in 0u16..12u16 {
+                let mlen: u32 = if ((mask >> m) & 1u16) != 0u16 { 30u32 } else { 29u32 }
+                if rem < mlen {
+                    let hy: i32 = UMALQURA_MIN_YEAR + idx.to_i32()
+                    return (hy, (m + 1u16).to_u8(), (rem + 1u32).to_u8())
+                }
+                rem -= mlen
+            }
+            // Unreachable since sum(mlen) == ylen.
+            break
+        }
+        cur += ylen
+        idx += 1u64
+    }
+    to_islamic_civil(year, month, day)
+}

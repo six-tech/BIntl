@@ -5,64 +5,74 @@ priv fn display_for(tag: str) -> DisplayNames fails { IntlError } {
 }
 
 test "languages territories and scripts" {
-    let en: DisplayNames = display_for("en")?
-    assert en.language("hr") == .Some("Croatian")
-    assert en.language("de") == .Some("German")
-    assert en.territory("HR") == .Some("Croatia")
-    assert en.territory("419") == .Some("Latin America")
-    assert en.script("Cyrl") == .Some("Cyrillic")
-    let de: DisplayNames = display_for("de")?
-    assert de.language("hr") == .Some("Kroatisch")
-    assert de.territory("HR") == .Some("Kroatien")
-    let hr: DisplayNames = display_for("hr")?
-    assert hr.language("hr") == .Some("hrvatski")
-    assert hr.territory("DE") == .Some("Njemačka")
+    provide { BIntlCore } {
+        let en: DisplayNames = display_for("en")?
+        assert en.language("hr") == .Some("Croatian")
+        assert en.language("de") == .Some("German")
+        assert en.territory("HR") == .Some("Croatia")
+        assert en.territory("419") == .Some("Latin America")
+        assert en.script("Cyrl") == .Some("Cyrillic")
+        let de: DisplayNames = display_for("de")?
+        assert de.language("hr") == .Some("Kroatisch")
+        assert de.territory("HR") == .Some("Kroatien")
+        let hr: DisplayNames = display_for("hr")?
+        assert hr.language("hr") == .Some("hrvatski")
+        assert hr.territory("DE") == .Some("Njemačka")
+    }
 }
 
 test "codes without names" {
-    let en: DisplayNames = display_for("en")?
-    assert en.language("not a code") == .None
-    assert en.territory("XX") == .None
-    assert en.territory("toolong") == .None
-    assert en.script("Zz1") == .None
-    // CLDR names even the code for an unknown script.
-    assert en.script("Zzzz") == .Some("Unknown Script")
-    // Codes are read in any case, without surrounding spaces.
-    assert en.territory(" hr ") == .Some("Croatia")
+    provide { BIntlCore } {
+        let en: DisplayNames = display_for("en")?
+        assert en.language("not a code") == .None
+        assert en.territory("XX") == .None
+        assert en.territory("toolong") == .None
+        assert en.script("Zz1") == .None
+        // CLDR names even the code for an unknown script.
+        assert en.script("Zzzz") == .Some("Unknown Script")
+        // Codes are read in any case, without surrounding spaces.
+        assert en.territory(" hr ") == .Some("Croatia")
+    }
 }
 
 test "locales" {
-    let en: DisplayNames = display_for("en")?
-    assert en.locale(parse_locale("en-CA")?) == "English (Canada)"
-    assert en.locale(parse_locale("sr-Latn-RS")?) == "Serbian (Latin, Serbia)"
-    assert en.locale(parse_locale("hr")?) == "Croatian"
-    let dialects: DisplayNames = DisplayNames.new(
-        parse_locale("en")?,
-        DisplayNamesOptions { style: .Long, dialect: true },
-    )
-    assert dialects.locale(parse_locale("en-GB")?) == "British English"
-    assert display_for("de")?.locale(parse_locale("en-GB")?) == "Englisch (Vereinigtes Königreich)"
+    provide { BIntlCore } {
+        let en: DisplayNames = display_for("en")?
+        assert en.locale(parse_locale("en-CA")?) == "English (Canada)"
+        assert en.locale(parse_locale("sr-Latn-RS")?) == "Serbian (Latin, Serbia)"
+        assert en.locale(parse_locale("hr")?) == "Croatian"
+        let dialects: DisplayNames = DisplayNames.new(
+            parse_locale("en")?,
+            DisplayNamesOptions { style: .Long, dialect: true },
+        )
+        assert dialects.locale(parse_locale("en-GB")?) == "British English"
+        assert display_for("de")?.locale(parse_locale("en-GB")?) == "Englisch (Vereinigtes Königreich)"
+    }
 }
 
 test "shorter names" {
-    let short_names: DisplayNames = DisplayNames.new(
-        parse_locale("en")?,
-        DisplayNamesOptions { style: .Short, dialect: false },
-    )
-    assert short_names.territory("GB") == .Some("UK")
-    assert short_names.territory("HK") == .Some("Hong Kong")
-    assert display_for("en")?.territory("HK") == .Some("Hong Kong SAR China")
-    // A territory with no shorter name has its long name.
-    assert short_names.territory("HR") == .Some("Croatia")
+    provide { BIntlCore } {
+        let short_names: DisplayNames = DisplayNames.new(
+            parse_locale("en")?,
+            DisplayNamesOptions { style: .Short, dialect: false },
+        )
+        assert short_names.territory("GB") == .Some("UK")
+        assert short_names.territory("HK") == .Some("Hong Kong")
+        assert display_for("en")?.territory("HK") == .Some("Hong Kong SAR China")
+        // A territory with no shorter name has its long name.
+        assert short_names.territory("HR") == .Some("Croatia")
+    }
 }
 
 test "display names doctest" {
-    let en: DisplayNames = DisplayNames.new(parse_locale("en")?, DisplayNamesOptions.default())
-    assert en.language("hr") == .Some("Croatian")
-    assert en.territory("HR") == .Some("Croatia")
-    assert en.script("Cyrl") == .Some("Cyrillic")
-    assert en.locale(parse_locale("en-CA")?) == "English (Canada)"
+    provide { BIntlCore } {
+        let en: DisplayNames = DisplayNames.new(parse_locale("en")?, DisplayNamesOptions.default())
+        assert en.language("hr") == .Some("Croatian")
+        assert en.territory("HR") == .Some("Croatia")
+        assert en.script("Cyrl") == .Some("Cyrillic")
+        assert en.locale(parse_locale("en-CA")?) == "English (Canada)"
 
-    let hr: DisplayNames = DisplayNames.new(parse_locale("hr")?, DisplayNamesOptions.default())
-    assert hr.territory("HR") == .Some("Hrvatska")
+        let hr: DisplayNames = DisplayNames.new(parse_locale("hr")?, DisplayNamesOptions.default())
+        assert hr.territory("HR") == .Some("Hrvatska")
+    }
 }

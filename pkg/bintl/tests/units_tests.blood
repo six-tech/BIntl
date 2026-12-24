@@ -1,93 +1,105 @@
 namespace bintl
 
-priv fn unit_fmt(tag: str, id: str, display: UnitDisplay, amount: Number) -> str fails { IntlError } {
+priv fn unit_fmt(tag: str, id: str, display: UnitDisplay, amount: Number) -> str needs { LocaleDataProvider } fails { IntlError } {
     UnitFormatter.new(parse_locale(tag)?, id, UnitOptions.new(display))?.format(amount)
 }
 
 test "short long and narrow names" {
-    assert unit_fmt("en", "kilometer", .Short, Number.from_i64(5i64))? == "5 km"
-    assert unit_fmt("en", "mile", .Long, Number.from_i64(1i64))? == "1 mile"
-    assert unit_fmt("en", "mile", .Long, Number.from_f64(26.2)?)? == "26.2 miles"
-    assert unit_fmt("en", "foot", .Narrow, Number.from_i64(6i64))? == "6′"
-    assert unit_fmt("en", "kilogram", .Short, Number.from_f64(2.5)?)? == "2.5 kg"
-    assert unit_fmt("en", "pound", .Long, Number.from_i64(1i64))? == "1 pound"
-    assert unit_fmt("en", "hour", .Long, Number.from_i64(3i64))? == "3 hours"
-    assert unit_fmt("en", "square-meter", .Short, Number.from_i64(120i64))? == "120 m²"
-    assert unit_fmt("de", "liter", .Short, Number.from_f64(1.5)?)? == "1,5 l"
+    provide { BIntlCore } {
+        assert unit_fmt("en", "kilometer", .Short, Number.from_i64(5i64))? == "5 km"
+        assert unit_fmt("en", "mile", .Long, Number.from_i64(1i64))? == "1 mile"
+        assert unit_fmt("en", "mile", .Long, Number.from_f64(26.2)?)? == "26.2 miles"
+        assert unit_fmt("en", "foot", .Narrow, Number.from_i64(6i64))? == "6′"
+        assert unit_fmt("en", "kilogram", .Short, Number.from_f64(2.5)?)? == "2.5 kg"
+        assert unit_fmt("en", "pound", .Long, Number.from_i64(1i64))? == "1 pound"
+        assert unit_fmt("en", "hour", .Long, Number.from_i64(3i64))? == "3 hours"
+        assert unit_fmt("en", "square-meter", .Short, Number.from_i64(120i64))? == "120 m²"
+        assert unit_fmt("de", "liter", .Short, Number.from_f64(1.5)?)? == "1,5 l"
+    }
 }
 
 test "names follow the locales plurals and separators" {
-    assert unit_fmt("hr", "liter", .Long, Number.from_i64(1i64))? == "1 litra"
-    assert unit_fmt("hr", "liter", .Long, Number.from_i64(3i64))? == "3 litre"
-    assert unit_fmt("hr", "liter", .Long, Number.from_i64(5i64))? == "5 litara"
-    assert unit_fmt("de", "kilogram", .Short, Number.from_f64(2.5)?)? == "2,5 kg"
-    assert unit_fmt("de", "hour", .Long, Number.from_i64(2i64))? == "2 Stunden"
-    assert unit_fmt("ja", "kilometer", .Short, Number.from_i64(5i64))? == "5 km"
-    assert unit_fmt("ar-u-nu-arab", "kilogram", .Short, Number.from_i64(3i64))? == "٣ كغم"
+    provide { BIntlCore } {
+        assert unit_fmt("hr", "liter", .Long, Number.from_i64(1i64))? == "1 litra"
+        assert unit_fmt("hr", "liter", .Long, Number.from_i64(3i64))? == "3 litre"
+        assert unit_fmt("hr", "liter", .Long, Number.from_i64(5i64))? == "5 litara"
+        assert unit_fmt("de", "kilogram", .Short, Number.from_f64(2.5)?)? == "2,5 kg"
+        assert unit_fmt("de", "hour", .Long, Number.from_i64(2i64))? == "2 Stunden"
+        assert unit_fmt("ja", "kilometer", .Short, Number.from_i64(5i64))? == "5 km"
+        assert unit_fmt("ar-u-nu-arab", "kilogram", .Short, Number.from_i64(3i64))? == "٣ كغم"
+    }
 }
 
 test "fraction digits" {
-    let en: Locale = parse_locale("en")?
-    let default_fmt: UnitFormatter = UnitFormatter.new(en, "kilometer", UnitOptions.default())?
-    assert default_fmt.format(Number.from_f64(1.23456)?) == "1.235 km"
-    assert default_fmt.format(Number.from_f64(2.5)?) == "2.5 km"
-    let options: UnitOptions = UnitOptions {
-        display: .Short
-        minimum_fraction_digits: .Some(1u8)
-        maximum_fraction_digits: .Some(1u8)
+    provide { BIntlCore } {
+        let en: Locale = parse_locale("en")?
+        let default_fmt: UnitFormatter = UnitFormatter.new(en, "kilometer", UnitOptions.default())?
+        assert default_fmt.format(Number.from_f64(1.23456)?) == "1.235 km"
+        assert default_fmt.format(Number.from_f64(2.5)?) == "2.5 km"
+        let options: UnitOptions = UnitOptions {
+            display: .Short
+            minimum_fraction_digits: .Some(1u8)
+            maximum_fraction_digits: .Some(1u8)
+        }
+        let one: UnitFormatter = UnitFormatter.new(en, "kilometer", options)?
+        assert one.format(Number.from_i64(3i64)) == "3.0 km"
+        assert one.format(Number.from_f64(2.25)?) == "2.3 km"
+        let bad: UnitOptions = UnitOptions {
+            display: .Short
+            minimum_fraction_digits: .Some(3u8)
+            maximum_fraction_digits: .Some(1u8)
+        }
+        let bad_res: Result<UnitFormatter, IntlError> = try UnitFormatter.new(en, "kilometer", bad)
+        assert bad_res is .Err(.InvalidOptions(_))
     }
-    let one: UnitFormatter = UnitFormatter.new(en, "kilometer", options)?
-    assert one.format(Number.from_i64(3i64)) == "3.0 km"
-    assert one.format(Number.from_f64(2.25)?) == "2.3 km"
-    let bad: UnitOptions = UnitOptions {
-        display: .Short
-        minimum_fraction_digits: .Some(3u8)
-        maximum_fraction_digits: .Some(1u8)
-    }
-    let bad_res: Result<UnitFormatter, IntlError> = try UnitFormatter.new(en, "kilometer", bad)
-    assert bad_res is .Err(.InvalidOptions(_))
 }
 
 test "every listed unit has names in every display" {
-    let tags: [str; 8] = ["en", "en-GB", "de", "hr", "ja", "ar", "zh", "hi"]
-    let displays: [UnitDisplay; 3] = [.Short, .Long, .Narrow]
-    let units: [str; 96] = UnitFormatter.units()
-    let two: Number = Number.from_i64(2i64)
-    for ti in 0u64..8u64 {
-        let locale: Locale = parse_locale(tags[ti])?
-        for ui in 0u64..96u64 {
-            let id: str = units[ui]
-            for di in 0u64..3u64 {
-                let formatter: UnitFormatter = UnitFormatter.new(locale, id, UnitOptions.new(displays[di]))?
-                assert formatter.unit() == id
-                assert !formatter.format(two).is_empty()
+    provide { BIntlCore } {
+        let tags: [str; 8] = ["en", "en-GB", "de", "hr", "ja", "ar", "zh", "hi"]
+        let displays: [UnitDisplay; 3] = [.Short, .Long, .Narrow]
+        let units: [str; 96] = UnitFormatter.units()
+        let two: Number = Number.from_i64(2i64)
+        for ti in 0u64..8u64 {
+            let locale: Locale = parse_locale(tags[ti])?
+            for ui in 0u64..96u64 {
+                let id: str = units[ui]
+                for di in 0u64..3u64 {
+                    let formatter: UnitFormatter = UnitFormatter.new(locale, id, UnitOptions.new(displays[di]))?
+                    assert formatter.unit() == id
+                    assert !formatter.format(two).is_empty()
+                }
             }
         }
+        assert units.len() == 96u64
     }
-    assert units.len() == 96u64
 }
 
 test "units without names are errors" {
-    let en: Locale = parse_locale("en")?
-    let unknowns: [str; 5] = ["celsius", "kilometer-per-hour", "byte", "metre", ""]
-    for i in 0u64..5u64 {
-        let bad_res: Result<UnitFormatter, IntlError> = try UnitFormatter.new(en, unknowns[i], UnitOptions.default())
-        assert bad_res is .Err(.InvalidOptions(_))
+    provide { BIntlCore } {
+        let en: Locale = parse_locale("en")?
+        let unknowns: [str; 5] = ["celsius", "kilometer-per-hour", "byte", "metre", ""]
+        for i in 0u64..5u64 {
+            let bad_res: Result<UnitFormatter, IntlError> = try UnitFormatter.new(en, unknowns[i], UnitOptions.default())
+            assert bad_res is .Err(.InvalidOptions(_))
+        }
+        // The id is read without surrounding spaces.
+        let trimmed_ok: Result<UnitFormatter, IntlError> = try UnitFormatter.new(en, " meter ", UnitOptions.default())
+        assert trimmed_ok.is_ok()
     }
-    // The id is read without surrounding spaces.
-    let trimmed_ok: Result<UnitFormatter, IntlError> = try UnitFormatter.new(en, " meter ", UnitOptions.default())
-    assert trimmed_ok.is_ok()
 }
 
 test "unit formatter doctest" {
-    let en: Locale = parse_locale("en")?
-    let km: UnitFormatter = UnitFormatter.new(en, "kilometer", UnitOptions.default())?
-    assert km.format(Number.from_f64(5.25)?) == "5.25 km"
+    provide { BIntlCore } {
+        let en: Locale = parse_locale("en")?
+        let km: UnitFormatter = UnitFormatter.new(en, "kilometer", UnitOptions.default())?
+        assert km.format(Number.from_f64(5.25)?) == "5.25 km"
 
-    let long_mile: UnitFormatter = UnitFormatter.new(en, "mile", UnitOptions.new(.Long))?
-    assert long_mile.format(Number.from_i64(1i64)) == "1 mile"
-    assert long_mile.format(Number.from_i64(5i64)) == "5 miles"
+        let long_mile: UnitFormatter = UnitFormatter.new(en, "mile", UnitOptions.new(.Long))?
+        assert long_mile.format(Number.from_i64(1i64)) == "1 mile"
+        assert long_mile.format(Number.from_i64(5i64)) == "5 miles"
 
-    let hr: UnitFormatter = UnitFormatter.new(parse_locale("hr")?, "liter", UnitOptions.new(.Long))?
-    assert hr.format(Number.from_i64(3i64)) == "3 litre"
+        let hr: UnitFormatter = UnitFormatter.new(parse_locale("hr")?, "liter", UnitOptions.new(.Long))?
+        assert hr.format(Number.from_i64(3i64)) == "3 litre"
+    }
 }

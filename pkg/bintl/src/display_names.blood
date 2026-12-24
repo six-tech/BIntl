@@ -95,17 +95,17 @@ priv fn dn_title(s: str) -> str {
 }
 
 /// The name of the language `code` (`"hr"`, `"zh"`), case-insensitive and trimmed.
-pub fn DisplayNames.language(dn: DisplayNames, code: str) -> Option<str> {
+pub fn DisplayNames.language(dn: DisplayNames, code: str) -> Option<str> needs { LocaleDataProvider } {
     let trimmed: str = code.trim()
     let len: u64 = trimmed.len()
     if len < 2u64 || len > 8u64 || !is_all_ascii_alpha(trimmed) {
         return .None
     }
-    display_language(dn.lang, dn_lower(trimmed))
+    LocaleDataProvider.display_name(dn.lang, DISPLAY_LANGUAGE, dn_lower(trimmed), dn.options.style.to_code())
 }
 
 /// The name of the territory `code` (`"HR"`, `"419"`), case-insensitive and trimmed.
-pub fn DisplayNames.territory(dn: DisplayNames, code: str) -> Option<str> {
+pub fn DisplayNames.territory(dn: DisplayNames, code: str) -> Option<str> needs { LocaleDataProvider } {
     let trimmed: str = code.trim()
     let len: u64 = trimmed.len()
     let valid_alpha2: bool = len == 2u64 && is_all_ascii_alpha(trimmed)
@@ -113,49 +113,35 @@ pub fn DisplayNames.territory(dn: DisplayNames, code: str) -> Option<str> {
     if !valid_alpha2 && !valid_m49 {
         return .None
     }
-    display_territory(dn.lang, dn_upper(trimmed), dn.options.style.to_code())
+    LocaleDataProvider.display_name(dn.lang, DISPLAY_REGION, dn_upper(trimmed), dn.options.style.to_code())
 }
 
 /// The name of the script `code` (`"Latn"`, `"Cyrl"`, `"Zzzz"`), case-insensitive and trimmed.
-pub fn DisplayNames.script(dn: DisplayNames, code: str) -> Option<str> {
+pub fn DisplayNames.script(dn: DisplayNames, code: str) -> Option<str> needs { LocaleDataProvider } {
     let trimmed: str = code.trim()
     if trimmed.len() != 4u64 || !is_all_ascii_alpha(trimmed) {
         return .None
     }
-    display_script(dn.lang, dn_title(trimmed))
-}
-
-priv fn base_locale_tag(loc: Locale) -> str {
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_str(loc.language)
-    if loc.script is .Some(sc) {
-        out.push_byte('-')
-        out.push_str(sc)
-    }
-    if loc.territory is .Some(tr) {
-        out.push_byte('-')
-        out.push_str(tr)
-    }
-    out.to_str() catch { std.Malformed { .. } => loc.language.clone() }
+    LocaleDataProvider.display_name(dn.lang, DISPLAY_SCRIPT, dn_title(trimmed), dn.options.style.to_code())
 }
 
 /// The name of `locale`: its language with script and territory in parentheses
 /// (`"English (Canada)"`), or its dialect's name when `options.dialect` is true.
-pub fn DisplayNames.locale(dn: DisplayNames, loc: Locale) -> str {
+pub fn DisplayNames.locale(dn: DisplayNames, loc: Locale) -> str needs { LocaleDataProvider } {
+    let style_code: u8 = dn.options.style.to_code()
     if dn.options.dialect {
-        let full: str = base_locale_tag(loc)
-        if display_dialect(dn.lang, full) is .Some(name) {
+        let full: str = loc.base_tag()
+        if LocaleDataProvider.display_name(dn.lang, DISPLAY_DIALECT, full, style_code) is .Some(name) {
             return name
         }
     }
-    let style_code: u8 = dn.options.style.to_code()
-    let base: str = display_language(dn.lang, loc.language) ?? loc.language.clone()
+    let base: str = LocaleDataProvider.display_name(dn.lang, DISPLAY_LANGUAGE, loc.language, style_code) ?? loc.language.clone()
     let quals: Vec<str> = []
     if loc.script is .Some(sc) {
-        quals.push(display_script(dn.lang, sc) ?? sc.clone())
+        quals.push(LocaleDataProvider.display_name(dn.lang, DISPLAY_SCRIPT, sc, style_code) ?? sc.clone())
     }
     if loc.territory is .Some(tr) {
-        quals.push(display_territory(dn.lang, tr, style_code) ?? tr.clone())
+        quals.push(LocaleDataProvider.display_name(dn.lang, DISPLAY_REGION, tr, style_code) ?? tr.clone())
     }
     if quals.is_empty() {
         return base

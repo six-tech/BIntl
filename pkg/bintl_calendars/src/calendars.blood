@@ -1,7 +1,6 @@
 namespace bintl_calendars
 
 priv const HEBREW_EPOCH_RD: i64 = -1373427i64
-priv const UNIX_EPOCH_RD: i64 = 719163i64
 
 priv fn is_hebrew_leap(year: i32) -> bool {
     let y: i64 = year.to_i64()
@@ -122,39 +121,6 @@ pub fn to_persian(year: i32, month: u8, day: u8) -> Option<(i32, u8, u8)> {
     .Some((jy.to_i32(), jm.to_u8(), jd.to_u8()))
 }
 
-priv fn persian_month_name(lang: str, month: u8) -> str {
-    if lang == "fa" {
-        return match month {
-            1u8 => "فروردین"
-            2u8 => "اردیبهشت"
-            3u8 => "خرداد"
-            4u8 => "تیر"
-            5u8 => "مرداد"
-            6u8 => "شهریور"
-            7u8 => "مهر"
-            8u8 => "آبان"
-            9u8 => "آذر"
-            10u8 => "دی"
-            11u8 => "بهمن"
-            _ => "اسفند"
-        }
-    }
-    match month {
-        1u8 => "Farvardin"
-        2u8 => "Ordibehesht"
-        3u8 => "Khordad"
-        4u8 => "Tir"
-        5u8 => "Mordad"
-        6u8 => "Shahrivar"
-        7u8 => "Mehr"
-        8u8 => "Aban"
-        9u8 => "Azar"
-        10u8 => "Dey"
-        11u8 => "Bahman"
-        _ => "Esfand"
-    }
-}
-
 /// Finds the matching modern Japanese imperial era and 1-based era year for a Gregorian date.
 pub fn japanese_era(year: i32, month: u8, day: u8) -> Option<(JapaneseEra, i32)> {
     for era in JAPANESE_ERAS {
@@ -172,25 +138,389 @@ pub fn japanese_era(year: i32, month: u8, day: u8) -> Option<(JapaneseEra, i32)>
     .None
 }
 
+priv fn cal_ascii_lower(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Canonicalizes an ECMA-402 calendar identifier (handling legacy CLDR aliases).
+pub fn canonical_calendar_id(cal: str) -> str {
+    match cal_ascii_lower(cal) {
+        "gregorian" => "gregory"
+        "islamicc" => "islamic-civil"
+        "ethiopic-amete-alem" => "ethioaa"
+        other => other
+    }
+}
+
 priv fn active_calendar(locale: bintl.Locale) -> str {
     if locale.u_extension("ca") is .Some(ca) {
-        return ca
+        return canonical_calendar_id(ca)
     }
     let territory: str = locale.territory.clone() ?? ""
     default_calendar_for_locale(locale.language, territory)
 }
 
-/// Opt-in CLDR non-Gregorian calendar layer implementing `bintl.CalendarSystem`
-/// (Buddhist, Japanese imperial era, Hebrew, and Persian Solar Hijri).
+priv fn greg_month_names(lang: str, month: u8) -> (str, str, str) {
+    let short_name: str = bintl.month_name(lang, 0u8, month, false)
+    let long_name: str = bintl.month_name(lang, 1u8, month, false)
+    let narrow_name: str = if !short_name.is_empty() {
+        let d: std.text.Decoded = std.text.decode_char(short_name, 0u64)
+        std.text.from_scalar(d.c)
+    } else {
+        std.text.show<u8>(month)
+    }
+    (narrow_name, short_name, long_name)
+}
+
+priv fn pad2_cal(n: u8) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2u64)
+    out.push_byte('0' + (n / 10u8))
+    out.push_byte('0' + (n % 10u8))
+    out.to_str() catch { std.Malformed { .. } => "00" }
+}
+
+priv fn pad4_year(y: i32) -> str {
+    let neg: bool = y < 0i32
+    let mag: i32 = if neg { -y } else { y }
+    let s: str = std.text.show<i32>(mag)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if neg {
+        out.push_byte('-')
+    }
+    if s.len() < 4u64 {
+        for _ in 0u64..(4u64 - s.len()) {
+            out.push_byte('0')
+        }
+    }
+    out.push_str(s)
+    out.to_str() catch { std.Malformed { .. } => s }
+}
+
+/// Projects `dt` onto any of the 16 ECMA-402 calendars (`iso8601`, `gregory`, `buddhist`,
+/// `japanese`, `hebrew`, `persian`, `roc`, `coptic`, `ethiopic`, `ethioaa`, `indian`,
+/// `islamic-civil`, `islamic-tbla`, `islamic-umalqura`, `chinese`, `dangi`).
+pub fn project_calendar(calendar: str, lang: str, dt: bintl.DateTime) -> Option<bintl.CalendarDate> {
+    let cal: str = canonical_calendar_id(calendar)
+    match cal {
+        "iso8601" => {
+            let (mn, ms, ml): (str, str, str) = greg_month_names(lang, dt.month)
+            .Some(bintl.CalendarDate {
+                calendar: "iso8601"
+                era: ""
+                year: dt.year
+                related_iso_year: .None
+                month: dt.month
+                is_leap_month: false
+                month_name_narrow: mn
+                month_name_short: ms
+                month_name_long: ml
+                day: dt.day
+            })
+        }
+        "gregory" => {
+            let (mn, ms, ml): (str, str, str) = greg_month_names(lang, dt.month)
+            let (era, yr): (str, i32) = if dt.year >= 1i32 { ("AD", dt.year) } else { ("BC", 1i32 - dt.year) }
+            .Some(bintl.CalendarDate {
+                calendar: "gregory"
+                era: era
+                year: yr
+                related_iso_year: .None
+                month: dt.month
+                is_leap_month: false
+                month_name_narrow: mn
+                month_name_short: ms
+                month_name_long: ml
+                day: dt.day
+            })
+        }
+        "buddhist" => {
+            let (mn, ms, ml): (str, str, str) = greg_month_names(lang, dt.month)
+            let era: str = if lang == "th" { "พ.ศ." } else { "BE" }
+            .Some(bintl.CalendarDate {
+                calendar: "buddhist"
+                era: era
+                year: dt.year + BUDDHIST_YEAR_OFFSET
+                related_iso_year: .None
+                month: dt.month
+                is_leap_month: false
+                month_name_narrow: mn
+                month_name_short: ms
+                month_name_long: ml
+                day: dt.day
+            })
+        }
+        "japanese" => {
+            let (mn, ms, ml): (str, str, str) = greg_month_names(lang, dt.month)
+            if japanese_era(dt.year, dt.month, dt.day) is .Some((era, era_year)) {
+                let era_str: str = if lang == "ja" { era.name_ja } else { era.name_en }
+                .Some(bintl.CalendarDate {
+                    calendar: "japanese"
+                    era: era_str
+                    year: era_year
+                    related_iso_year: .None
+                    month: dt.month
+                    is_leap_month: false
+                    month_name_narrow: mn
+                    month_name_short: ms
+                    month_name_long: ml
+                    day: dt.day
+                })
+            } else {
+                let (era, yr): (str, i32) = if dt.year >= 1i32 { ("AD", dt.year) } else { ("BC", 1i32 - dt.year) }
+                .Some(bintl.CalendarDate {
+                    calendar: "japanese"
+                    era: era
+                    year: yr
+                    related_iso_year: .None
+                    month: dt.month
+                    is_leap_month: false
+                    month_name_narrow: mn
+                    month_name_short: ms
+                    month_name_long: ml
+                    day: dt.day
+                })
+            }
+        }
+        "hebrew" => {
+            let .Some((hy, hm, hd, is_leap_yr)) = to_hebrew(dt.year, dt.month, dt.day) else {
+                return .None
+            }
+            let mname: str = hebrew_month_name(lang, hm, is_leap_yr)
+            let era: str = if lang == "he" { "לבה״ע" } else { "AM" }
+            .Some(bintl.CalendarDate {
+                calendar: "hebrew"
+                era: era
+                year: hy
+                related_iso_year: .None
+                month: hm
+                is_leap_month: is_leap_yr && hm == 12u8
+                month_name_narrow: std.text.show<u8>(hm)
+                month_name_short: mname.clone()
+                month_name_long: mname
+                day: hd
+            })
+        }
+        "persian" => {
+            let .Some((py, pm, pd)) = to_persian(dt.year, dt.month, dt.day) else {
+                return .None
+            }
+            let mname: str = persian_month_name_for(lang, pm)
+            let era: str = if lang == "fa" { "ه\u{200d}.ش." } else { "AP" }
+            .Some(bintl.CalendarDate {
+                calendar: "persian"
+                era: era
+                year: py
+                related_iso_year: .None
+                month: pm
+                is_leap_month: false
+                month_name_narrow: std.text.show<u8>(pm)
+                month_name_short: mname.clone()
+                month_name_long: mname
+                day: pd
+            })
+        }
+        "roc" => {
+            let (ry, rm, rd, is_broc): (i32, u8, u8, bool) = to_roc(dt.year, dt.month, dt.day)
+            let (mn, ms, ml): (str, str, str) = greg_month_names(lang, rm)
+            let era: str = if is_broc {
+                if lang == "zh" { "民國前" } else { "B.R.O.C." }
+            } else {
+                if lang == "zh" { "民國" } else { "Minguo" }
+            }
+            .Some(bintl.CalendarDate {
+                calendar: "roc"
+                era: era
+                year: ry
+                related_iso_year: .None
+                month: rm
+                is_leap_month: false
+                month_name_narrow: mn
+                month_name_short: ms
+                month_name_long: ml
+                day: rd
+            })
+        }
+        "coptic" => {
+            let (cy, cm, cd): (i32, u8, u8) = to_coptic(dt.year, dt.month, dt.day)
+            let (era, yr): (str, i32) = if cy >= 1i32 { ("ERA1", cy) } else { ("ERA0", 1i32 - cy) }
+            let mname: str = coptic_month_name(cm)
+            .Some(bintl.CalendarDate {
+                calendar: "coptic"
+                era: era
+                year: yr
+                related_iso_year: .None
+                month: cm
+                is_leap_month: false
+                month_name_narrow: std.text.show<u8>(cm)
+                month_name_short: mname.clone()
+                month_name_long: mname
+                day: cd
+            })
+        }
+        "ethiopic" => {
+            let (ey, em, ed, is_aa): (i32, u8, u8, bool) = to_ethiopic(dt.year, dt.month, dt.day)
+            let era: str = if is_aa { "ERA0" } else { "ERA1" }
+            let mname: str = ethiopic_month_name(lang, em)
+            .Some(bintl.CalendarDate {
+                calendar: "ethiopic"
+                era: era
+                year: ey
+                related_iso_year: .None
+                month: em
+                is_leap_month: false
+                month_name_narrow: std.text.show<u8>(em)
+                month_name_short: mname.clone()
+                month_name_long: mname
+                day: ed
+            })
+        }
+        "ethioaa" => {
+            let (ey, em, ed): (i32, u8, u8) = to_ethioaa(dt.year, dt.month, dt.day)
+            let mname: str = ethiopic_month_name(lang, em)
+            .Some(bintl.CalendarDate {
+                calendar: "ethioaa"
+                era: "ERA0"
+                year: ey
+                related_iso_year: .None
+                month: em
+                is_leap_month: false
+                month_name_narrow: std.text.show<u8>(em)
+                month_name_short: mname.clone()
+                month_name_long: mname
+                day: ed
+            })
+        }
+        "indian" => {
+            let (iy, im, id): (i32, u8, u8) = to_indian(dt.year, dt.month, dt.day)
+            let era: str = if lang == "hi" { "शक" } else { "Saka" }
+            let mname: str = indian_month_name(lang, im)
+            .Some(bintl.CalendarDate {
+                calendar: "indian"
+                era: era
+                year: iy
+                related_iso_year: .None
+                month: im
+                is_leap_month: false
+                month_name_narrow: std.text.show<u8>(im)
+                month_name_short: mname.clone()
+                month_name_long: mname
+                day: id
+            })
+        }
+        "islamic-civil" => {
+            let (hy, hm, hd): (i32, u8, u8) = to_islamic_civil(dt.year, dt.month, dt.day)
+            let era: str = if lang == "ar" { "هـ" } else { "AH" }
+            .Some(bintl.CalendarDate {
+                calendar: "islamic-civil"
+                era: era
+                year: hy
+                related_iso_year: .None
+                month: hm
+                is_leap_month: false
+                month_name_narrow: std.text.show<u8>(hm)
+                month_name_short: islamic_month_name(lang, hm, true)
+                month_name_long: islamic_month_name(lang, hm, false)
+                day: hd
+            })
+        }
+        "islamic-tbla" => {
+            let (hy, hm, hd): (i32, u8, u8) = to_islamic_tbla(dt.year, dt.month, dt.day)
+            let era: str = if lang == "ar" { "هـ" } else { "AH" }
+            .Some(bintl.CalendarDate {
+                calendar: "islamic-tbla"
+                era: era
+                year: hy
+                related_iso_year: .None
+                month: hm
+                is_leap_month: false
+                month_name_narrow: std.text.show<u8>(hm)
+                month_name_short: islamic_month_name(lang, hm, true)
+                month_name_long: islamic_month_name(lang, hm, false)
+                day: hd
+            })
+        }
+        "islamic-umalqura" => {
+            let (hy, hm, hd): (i32, u8, u8) = to_islamic_umalqura(dt.year, dt.month, dt.day)
+            let era: str = if lang == "ar" { "هـ" } else { "AH" }
+            .Some(bintl.CalendarDate {
+                calendar: "islamic-umalqura"
+                era: era
+                year: hy
+                related_iso_year: .None
+                month: hm
+                is_leap_month: false
+                month_name_narrow: std.text.show<u8>(hm)
+                month_name_short: islamic_month_name(lang, hm, true)
+                month_name_long: islamic_month_name(lang, hm, false)
+                day: hd
+            })
+        }
+        "chinese" => {
+            let ea: EastAsianDate = to_chinese(dt.year, dt.month, dt.day)
+            let yname: str = sexagenary_year_name(lang, ea.cycle_year)
+            let m_narrow: str = if ea.is_leap_month { "${ea.month}bis" } else { std.text.show<u8>(ea.month) }
+            .Some(bintl.CalendarDate {
+                calendar: "chinese"
+                era: yname
+                year: ea.cycle_year
+                related_iso_year: .Some(ea.related_iso_year)
+                month: ea.month
+                is_leap_month: ea.is_leap_month
+                month_name_narrow: m_narrow
+                month_name_short: east_asian_month_name(lang, ea.month, ea.is_leap_month, true)
+                month_name_long: east_asian_month_name(lang, ea.month, ea.is_leap_month, false)
+                day: ea.day
+            })
+        }
+        "dangi" => {
+            let ea: EastAsianDate = to_dangi(dt.year, dt.month, dt.day)
+            let yname: str = sexagenary_year_name(lang, ea.cycle_year)
+            let m_narrow: str = if ea.is_leap_month { "${ea.month}bis" } else { std.text.show<u8>(ea.month) }
+            .Some(bintl.CalendarDate {
+                calendar: "dangi"
+                era: yname
+                year: ea.cycle_year
+                related_iso_year: .Some(ea.related_iso_year)
+                month: ea.month
+                is_leap_month: ea.is_leap_month
+                month_name_narrow: m_narrow
+                month_name_short: east_asian_month_name(lang, ea.month, ea.is_leap_month, true)
+                month_name_long: east_asian_month_name(lang, ea.month, ea.is_leap_month, false)
+                day: ea.day
+            })
+        }
+        _ => .None
+    }
+}
+
+/// Opt-in CLDR calendar layer implementing `bintl.CalendarSystem` for all 16 ECMA-402 calendars
+/// (`iso8601`, `gregory`, `buddhist`, `japanese`, `hebrew`, `persian`, `roc`, `coptic`,
+/// `ethiopic`, `ethioaa`, `indian`, `islamic-civil`, `islamic-tbla`, `islamic-umalqura`,
+/// `chinese`, and `dangi`). Zero host capabilities required (`caps: []`).
 pub layer NonGregorianCalendars: bintl.CalendarSystem {
     fn format_calendar_date(locale: bintl.Locale, dt: bintl.DateTime, options: bintl.DateTimeOptions) -> Option<str> fails { bintl.IntlError } {
         let .Some(df) = options.date_fields else {
             return .None
         }
         let cal: str = active_calendar(locale)
-        if cal == "gregory" || cal == "iso8601" {
+        if cal == "gregory" {
             return .None
         }
+        if cal == "iso8601" {
+            if options.length == .Short && df == .YearMonthDay {
+                return .Some("${pad4_year(dt.year)}-${pad2_cal(dt.month)}-${pad2_cal(dt.day)}")
+            }
+            return .None
+        }
+        let .Some(cd) = project_calendar(cal, locale.language, dt) else {
+            return .None
+        }
+
         let territory: str = locale.territory.clone() ?? ""
         let len_id: u8 = options.length.to_id()
         let fid: u8 = df.to_id()
@@ -199,85 +529,60 @@ pub layer NonGregorianCalendars: bintl.CalendarSystem {
         let wd: u8 = bintl.day_of_week(dt.year, dt.month, dt.day)
         let standalone: bool = fid == 7u8 || fid == 8u8
 
-        match cal {
-            "buddhist" => {
-                let by: i32 = dt.year + BUDDHIST_YEAR_OFFSET
-                .Some(bintl.render_date_pattern(
-                    pat,
-                    locale.language,
-                    zero_cp,
-                    by,
-                    .None,
-                    dt.month,
-                    .None,
-                    dt.day,
-                    wd,
-                    standalone,
-                ))
-            }
+        let year_override: Option<str> = match cal {
             "japanese" => {
-                let .Some((era, era_year)) = japanese_era(dt.year, dt.month, dt.day) else {
-                    return .None
-                }
-                let era_label: str = if locale.language == "ja" {
-                    if era_year == 1i32 {
-                        "${era.name_ja}元"
+                if japanese_era(dt.year, dt.month, dt.day) is .Some((era, era_year)) {
+                    if locale.language == "ja" {
+                        if era_year == 1i32 { .Some("${era.name_ja}元") } else { .Some("${era.name_ja}$era_year") }
                     } else {
-                        "${era.name_ja}$era_year"
+                        .Some("${era.name_en} $era_year")
                     }
                 } else {
-                    "${era.name_en} $era_year"
+                    .None
                 }
-                .Some(bintl.render_date_pattern(
-                    pat,
-                    locale.language,
-                    zero_cp,
-                    era_year,
-                    .Some(era_label),
-                    dt.month,
-                    .None,
-                    dt.day,
-                    wd,
-                    standalone,
-                ))
             }
-            "hebrew" => {
-                let .Some((hy, hm, hd, is_leap)) = to_hebrew(dt.year, dt.month, dt.day) else {
-                    return .None
+            "roc" => {
+                if locale.language == "zh" {
+                    .Some("${cd.era}${cd.year}")
+                } else {
+                    .Some("${cd.year} ${cd.era}")
                 }
-                let mname: str = hebrew_month_name(locale.language, hm, is_leap)
-                .Some(bintl.render_date_pattern(
-                    pat,
-                    locale.language,
-                    zero_cp,
-                    hy,
-                    .None,
-                    hm,
-                    .Some(mname),
-                    hd,
-                    wd,
-                    standalone,
-                ))
             }
-            "persian" => {
-                let .Some((py, pm, pd)) = to_persian(dt.year, dt.month, dt.day) else {
-                    return .None
-                }
-                let mname: str = persian_month_name(locale.language, pm)
-                .Some(bintl.render_date_pattern(
-                    pat,
-                    locale.language,
-                    zero_cp,
-                    py,
-                    .None,
-                    pm,
-                    .Some(mname),
-                    pd,
-                    wd,
-                    standalone,
-                ))
+            "chinese" | "dangi" => {
+                let rel_y: i32 = cd.related_iso_year ?? dt.year
+                .Some("${rel_y}(${cd.era})")
             }
             _ => .None
         }
+
+        let month_override: Option<str> = match cal {
+            "buddhist" | "japanese" | "roc" => .None
+            _ => {
+                let mtext: str = if options.length == .Short {
+                    cd.month_name_short.clone()
+                } else {
+                    cd.month_name_long.clone()
+                }
+                .Some(mtext)
+            }
+        }
+
+        .Some(bintl.render_date_pattern(
+            pat,
+            locale.language,
+            zero_cp,
+            cd.year,
+            year_override,
+            cd.month,
+            month_override,
+            cd.day,
+            wd,
+            standalone,
+        ))
+    }
+
+    fn project_calendar_date(locale: bintl.Locale, dt: bintl.DateTime) -> Option<bintl.CalendarDate> fails { bintl.IntlError } {
+        let cal: str = active_calendar(locale)
+        project_calendar(cal, locale.language, dt)
     }
 }

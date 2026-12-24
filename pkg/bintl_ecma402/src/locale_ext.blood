@@ -1,0 +1,665 @@
+namespace bintl_ecma402
+
+/// ECMA-402 `Intl.Locale.prototype.getWeekInfo()` result.
+/// Days follow ISO 8601 (`1 = Monday .. 7 = Sunday`).
+@derive(Eq)
+pub struct WeekInfo {
+    pub first_day: u8
+    pub weekend: Vec<u8>
+    pub minimal_days: u8
+}
+
+/// ECMA-402 `Intl.Locale.prototype.getTextInfo()` result.
+@derive(Copy, Eq)
+pub struct TextInfo {
+    pub direction: bintl.Direction
+}
+
+/// Options accepted by `IntlLocale.new` / `IntlLocale.from_locale` to override subtags or `-u-` keywords.
+@derive(Eq)
+pub struct IntlLocaleOptions {
+    pub language: Option<str> = .None
+    pub script: Option<str> = .None
+    pub r#region: Option<str> = .None
+    pub calendar: Option<str> = .None
+    pub collation: Option<str> = .None
+    pub hour_cycle: Option<EcmaHourCycle> = .None
+    pub case_first: Option<str> = .None
+    pub numeric: Option<bool> = .None
+    pub numbering_system: Option<str> = .None
+}
+
+/// Default empty `IntlLocaleOptions`.
+pub fn IntlLocaleOptions.default() -> IntlLocaleOptions {
+    IntlLocaleOptions {}
+}
+
+/// ECMA-402 `Intl.Locale` wrapper with UTS #35 `maximize`/`minimize` and Locale Info getters.
+@derive(Eq)
+pub struct IntlLocale {
+    priv inner: bintl.Locale
+}
+
+priv fn loc_ascii_lower(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn loc_ascii_upper(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        out.push_byte(if b >= 'a' && b <= 'z' { b - 32u8 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn loc_ascii_title(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        if i == 0u64 {
+            out.push_byte(if b >= 'a' && b <= 'z' { b - 32u8 } else { b })
+        } else {
+            out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn loc_all_ascii_alpha(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        if !std.text.is_ascii_alpha(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn loc_all_ascii_digit(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn loc_valid_unicode_type(s: str) -> bool {
+    if s.is_empty() { return false }
+    let parts: Vec<str> = s.split("-")
+    for p in parts {
+        let len: u64 = p.len()
+        if len < 3u64 || len > 8u64 { return false }
+        for i in 0u64..len {
+            if !std.text.is_ascii_alnum(p.byte(i)) { return false }
+        }
+    }
+    true
+}
+
+priv fn loc_set_u_ext(mut exts: Vec<(str, str)>, key: str, value: str) {
+    for i in 0u64..exts.len() {
+        if exts[i].0 == key {
+            exts[i] = (key.clone(), value.clone())
+            return
+        }
+    }
+    exts.push((key.clone(), value.clone()))
+    let i: u64 = exts.len() - 1u64
+    while i > 0u64 {
+        let ord: Ordering = std.text.cmp(exts[i - 1u64].0, exts[i].0)
+        if ord is .Greater {
+            let tmp: (str, str) = std.mem.take(mut exts[i])
+            let prev: (str, str) = std.mem.replace(mut exts[i - 1u64], move tmp)
+            exts[i] = prev
+            i -= 1u64
+        } else {
+            break
+        }
+    }
+}
+
+priv fn loc_canonicalize_locale(loc: bintl.Locale) -> bintl.Locale {
+    let lang: str = loc.language.clone()
+    let script: Option<str> = loc.script.clone()
+    let territory: Option<str> = loc.territory.clone()
+
+    if li_language_alias(lang) is .Some(repl) {
+        let parts: Vec<str> = repl.split("-")
+        lang = parts[0u64].clone()
+        if parts.len() >= 2u64 {
+            let p1: str = parts[1u64]
+            if p1.len() == 4u64 && loc_all_ascii_alpha(p1) {
+                if script.is_none() { script = .Some(p1.clone()) }
+                if parts.len() >= 3u64 && territory.is_none() {
+                    territory = .Some(parts[2u64].clone())
+                }
+            } else if territory.is_none() {
+                territory = .Some(p1.clone())
+            }
+        }
+    }
+    if territory is .Some(tr) {
+        if li_territory_alias(tr) is .Some(repl_tr) {
+            territory = .Some(repl_tr)
+        }
+    }
+    let exts: Vec<(str, str)> = []
+    for pair in loc.u_extensions {
+        let k: str = pair.0.clone()
+        let v: str = pair.1.clone()
+        if k == "ca" {
+            if v == "gregorian" {
+                v = "gregory"
+            } else if v == "ethiopic-amete-alem" {
+                v = "ethioaa"
+            }
+        }
+        loc_set_u_ext(mut exts, k, v)
+    }
+    bintl.Locale {
+        language: lang
+        script: script
+        territory: territory
+        u_extensions: exts
+    }
+}
+
+priv fn loc_apply_options(base: bintl.Locale, options: IntlLocaleOptions) -> bintl.Locale fails { bintl.IntlError } {
+    let loc: bintl.Locale = loc_canonicalize_locale(base)
+    if options.language is .Some(lg) {
+        let len: u64 = lg.len()
+        if len < 2u64 || len > 8u64 || !loc_all_ascii_alpha(lg) {
+            fail .InvalidLocale(lg.clone())
+        }
+        loc.language = loc_ascii_lower(lg)
+    }
+    if options.script is .Some(sc) {
+        if sc.len() != 4u64 || !loc_all_ascii_alpha(sc) {
+            fail .InvalidOptions("`$sc` is not a valid ISO 15924 script")
+        }
+        loc.script = .Some(loc_ascii_title(sc))
+    }
+    if options.r#region is .Some(rg) {
+        let ok_alpha: bool = rg.len() == 2u64 && loc_all_ascii_alpha(rg)
+        let ok_num: bool = rg.len() == 3u64 && loc_all_ascii_digit(rg)
+        if !ok_alpha && !ok_num {
+            fail .InvalidOptions("`$rg` is not a valid ISO 3166 / UN M49 region")
+        }
+        loc.territory = .Some(loc_ascii_upper(rg))
+    }
+    if options.calendar is .Some(ca) {
+        let low: str = loc_ascii_lower(ca)
+        if !loc_valid_unicode_type(low) {
+            fail .InvalidOptions("`$ca` is not a valid calendar")
+        }
+        let norm: str = if low == "gregorian" {
+            "gregory"
+        } else if low == "ethiopic-amete-alem" {
+            "ethioaa"
+        } else {
+            low
+        }
+        loc_set_u_ext(mut loc.u_extensions, "ca", norm)
+    }
+    if options.collation is .Some(co) {
+        let low: str = loc_ascii_lower(co)
+        if !loc_valid_unicode_type(low) {
+            fail .InvalidOptions("`$co` is not a valid collation")
+        }
+        loc_set_u_ext(mut loc.u_extensions, "co", low)
+    }
+    if options.hour_cycle is .Some(hc) {
+        loc_set_u_ext(mut loc.u_extensions, "hc", hc.as_str())
+    }
+    if options.case_first is .Some(kf) {
+        match kf {
+            "upper" | "lower" | "false" => loc_set_u_ext(mut loc.u_extensions, "kf", kf)
+            _ => fail .InvalidOptions("`$kf` is not a valid caseFirst option")
+        }
+    }
+    if options.numeric is .Some(kn) {
+        loc_set_u_ext(mut loc.u_extensions, "kn", if kn { "" } else { "false" })
+    }
+    if options.numbering_system is .Some(nu) {
+        let low: str = loc_ascii_lower(nu)
+        if !loc_valid_unicode_type(low) {
+            fail .InvalidOptions("`$nu` is not a valid numberingSystem")
+        }
+        loc_set_u_ext(mut loc.u_extensions, "nu", low)
+    }
+    loc_canonicalize_locale(loc)
+}
+
+/// Parses a BCP 47 tag and applies optional ECMA-402 `Intl.Locale` overrides.
+pub fn IntlLocale.new(tag: str, options: IntlLocaleOptions = IntlLocaleOptions {}) -> IntlLocale fails { bintl.IntlError } {
+    let parsed: bintl.Locale = bintl.parse_locale(tag)?
+    let merged: bintl.Locale = loc_apply_options(parsed, options)?
+    IntlLocale { inner: merged }
+}
+
+/// Wraps an existing `bintl.Locale` with optional ECMA-402 `Intl.Locale` overrides.
+pub fn IntlLocale.from_locale(locale: bintl.Locale, options: IntlLocaleOptions = IntlLocaleOptions {}) -> IntlLocale fails { bintl.IntlError } {
+    let merged: bintl.Locale = loc_apply_options(locale, options)?
+    IntlLocale { inner: merged }
+}
+
+/// Returns the underlying canonical `bintl.Locale`.
+pub fn IntlLocale.locale(loc: IntlLocale) -> bintl.Locale {
+    loc.inner.clone()
+}
+
+/// Returns the base locale tag (`language[-Script][-Region]`) without `-u-` extensions.
+pub fn IntlLocale.base_name(loc: IntlLocale) -> str {
+    loc.inner.base_tag()
+}
+
+/// Returns the canonical language subtag (`"en"`, `"zh"`, `"und"`).
+pub fn IntlLocale.language(loc: IntlLocale) -> str {
+    loc.inner.language.clone()
+}
+
+/// Returns the ISO 15924 script subtag if present.
+pub fn IntlLocale.script(loc: IntlLocale) -> Option<str> {
+    loc.inner.script.clone()
+}
+
+/// Returns the ISO 3166-1 / UN M49 region subtag if present.
+pub fn IntlLocale.r#region(loc: IntlLocale) -> Option<str> {
+    loc.inner.territory.clone()
+}
+
+/// Alias for `IntlLocale.r#region` matching `bintl.Locale.territory`.
+pub fn IntlLocale.territory(loc: IntlLocale) -> Option<str> {
+    loc.inner.territory.clone()
+}
+
+/// Returns the `-u-ca-` calendar extension if set.
+pub fn IntlLocale.calendar(loc: IntlLocale) -> Option<str> {
+    loc.inner.u_extension("ca")
+}
+
+/// Returns the `-u-co-` collation extension if set.
+pub fn IntlLocale.collation(loc: IntlLocale) -> Option<str> {
+    loc.inner.u_extension("co")
+}
+
+/// Returns the `-u-hc-` hour cycle extension if set and valid.
+pub fn IntlLocale.hour_cycle(loc: IntlLocale) -> Option<EcmaHourCycle> {
+    let .Some(hc) = loc.inner.u_extension("hc") else { return .None }
+    match hc {
+        "h11" => .Some(.H11)
+        "h12" => .Some(.H12)
+        "h23" => .Some(.H23)
+        "h24" => .Some(.H24)
+        _ => .None
+    }
+}
+
+/// Returns the `-u-kf-` caseFirst extension (`"upper"`, `"lower"`, `"false"`) if set.
+pub fn IntlLocale.case_first(loc: IntlLocale) -> Option<str> {
+    loc.inner.u_extension("kf")
+}
+
+/// Returns true when `-u-kn` is enabled (`-u-kn` or `-u-kn-true`).
+pub fn IntlLocale.numeric(loc: IntlLocale) -> bool {
+    match loc.inner.u_extension("kn") {
+        .Some(v) => v != "false"
+        .None => false
+    }
+}
+
+/// Returns the `-u-nu-` numbering system extension if set.
+pub fn IntlLocale.numbering_system(loc: IntlLocale) -> Option<str> {
+    loc.inner.u_extension("nu")
+}
+
+/// Formats this `IntlLocale` in canonical BCP 47 form.
+pub fn IntlLocale.to_str(loc: IntlLocale) -> str {
+    loc.inner.to_str()
+}
+
+impl std.Show for IntlLocale {
+    pub fn show(loc: IntlLocale, mut out: str) {
+        out.push(loc.to_str())
+    }
+}
+
+priv fn loc_parse_triple(s: str) -> (str, str, str) {
+    let parts: Vec<str> = s.split("-")
+    let lg: str = if parts.len() >= 1u64 { parts[0u64].clone() } else { "und" }
+    let sc: str = if parts.len() >= 2u64 { parts[1u64].clone() } else { "Latn" }
+    let rg: str = if parts.len() >= 3u64 { parts[2u64].clone() } else { "US" }
+    (lg, sc, rg)
+}
+
+/// UTS #35 §4.3 Add Likely Subtags core on `(lang, script, territory)`.
+priv fn loc_add_likely_triple(lang: str, script: Option<str>, territory: Option<str>) -> (str, str, str) {
+    let is_und: bool = lang.is_empty() || lang == "und"
+    let has_sc: bool = script.is_some()
+    let has_rg: bool = territory.is_some()
+    let sc_str: str = script.clone() ?? ""
+    let rg_str: str = territory.clone() ?? ""
+
+    if !is_und && has_sc && has_rg {
+        return (lang.clone(), sc_str, rg_str)
+    }
+
+    // Lookup order per UTS #35 §4.3.2:
+    // 1. lang-Script-Region (if all present — already returned)
+    // 2. lang-Script
+    // 3. lang-Region
+    // 4. lang
+    // 5. und-Script-Region
+    // 6. und-Script
+    // 7. und-Region
+    // 8. und
+    let hit: Option<str> = .None
+    if !is_und {
+        if has_sc {
+            hit = li_likely_lookup("$lang-$sc_str")
+        }
+        if hit.is_none() && has_rg {
+            hit = li_likely_lookup("$lang-$rg_str")
+        }
+        if hit.is_none() {
+            hit = li_likely_lookup(lang)
+        }
+    }
+    if hit.is_none() && has_sc && has_rg {
+        hit = li_likely_lookup("und-$sc_str-$rg_str")
+    }
+    if hit.is_none() && has_sc {
+        hit = li_likely_lookup("und-$sc_str")
+    }
+    if hit.is_none() && has_rg {
+        hit = li_likely_lookup("und-$rg_str")
+    }
+    if hit.is_none() {
+        hit = li_likely_lookup("und")
+    }
+
+    let found: (str, str, str) = match hit {
+        .Some(v) => loc_parse_triple(v)
+        .None => ("en", "Latn", "US")
+    }
+    let out_lang: str = if !is_und { lang.clone() } else { found.0 }
+    let out_script: str = if has_sc { sc_str } else { found.1 }
+    let out_region: str = if has_rg { rg_str } else { found.2 }
+    (out_lang, out_script, out_region)
+}
+
+/// UTS #35 Add Likely Subtags (`Intl.Locale.prototype.maximize()`), preserving `-u-` extensions.
+pub fn IntlLocale.maximize(loc: IntlLocale) -> IntlLocale {
+    let max: (str, str, str) = loc_add_likely_triple(loc.inner.language, loc.inner.script, loc.inner.territory)
+    IntlLocale {
+        inner: bintl.Locale {
+            language: max.0
+            script: .Some(max.1)
+            territory: .Some(max.2)
+            u_extensions: loc.inner.u_extensions.clone()
+        }
+    }
+}
+
+priv fn loc_triple_eq(a: (str, str, str), b: (str, str, str)) -> bool {
+    a.0 == b.0 && a.1 == b.1 && a.2 == b.2
+}
+
+/// UTS #35 Remove Likely Subtags (`Intl.Locale.prototype.minimize()`), favoring region
+/// per ECMA-402 / UTS #35 §4.3.3, preserving `-u-` extensions.
+pub fn IntlLocale.minimize(loc: IntlLocale) -> IntlLocale {
+    let max: (str, str, str) = loc_add_likely_triple(loc.inner.language, loc.inner.script, loc.inner.territory)
+    // Candidate 1: language only
+    if loc_triple_eq(loc_add_likely_triple(max.0, .None, .None), max) {
+        return IntlLocale {
+            inner: bintl.Locale {
+                language: max.0
+                script: .None
+                territory: .None
+                u_extensions: loc.inner.u_extensions.clone()
+            }
+        }
+    }
+    // Candidate 2: language + region (UTS #35 favor-region canonical order)
+    if loc_triple_eq(loc_add_likely_triple(max.0, .None, .Some(max.2.clone())), max) {
+        return IntlLocale {
+            inner: bintl.Locale {
+                language: max.0
+                script: .None
+                territory: .Some(max.2)
+                u_extensions: loc.inner.u_extensions.clone()
+            }
+        }
+    }
+    // Candidate 3: language + script
+    if loc_triple_eq(loc_add_likely_triple(max.0, .Some(max.1.clone()), .None), max) {
+        return IntlLocale {
+            inner: bintl.Locale {
+                language: max.0
+                script: .Some(max.1)
+                territory: .None
+                u_extensions: loc.inner.u_extensions.clone()
+            }
+        }
+    }
+    // Fallback: full maximized triple
+    IntlLocale {
+        inner: bintl.Locale {
+            language: max.0
+            script: .Some(max.1)
+            territory: .Some(max.2)
+            u_extensions: loc.inner.u_extensions.clone()
+        }
+    }
+}
+
+/// ECMA-402 `Intl.Locale.prototype.getWeekInfo()`.
+pub fn IntlLocale.week_info(loc: IntlLocale) -> WeekInfo {
+    let territory: str = match loc.inner.territory {
+        .Some(tr) => tr.clone()
+        .None => loc_add_likely_triple(loc.inner.language, loc.inner.script, .None).2
+    }
+    let info: (u8, Vec<u8>, u8) = li_week_info(territory)
+    WeekInfo {
+        first_day: info.0
+        weekend: info.1
+        minimal_days: info.2
+    }
+}
+
+/// ECMA-402 `Intl.Locale.prototype.getHourCycles()`.
+pub fn IntlLocale.hour_cycles(loc: IntlLocale) -> Vec<EcmaHourCycle> {
+    if loc.hour_cycle() is .Some(hc) {
+        return [hc]
+    }
+    let max: (str, str, str) = loc_add_likely_triple(loc.inner.language, loc.inner.script, loc.inner.territory)
+    let code: u8 = li_hour_cycle_code(max.0, max.2)
+    let hc: EcmaHourCycle = match code {
+        0u8 => .H11
+        1u8 => .H12
+        3u8 => .H24
+        _ => .H23
+    }
+    [hc]
+}
+
+/// ECMA-402 `Intl.Locale.prototype.getCalendars()`.
+pub fn IntlLocale.calendars(loc: IntlLocale) -> Vec<str> {
+    if loc.calendar() is .Some(ca) {
+        return [ca]
+    }
+    let territory: str = match loc.inner.territory {
+        .Some(tr) => tr.clone()
+        .None => loc_add_likely_triple(loc.inner.language, loc.inner.script, .None).2
+    }
+    li_calendars(territory)
+}
+
+/// ECMA-402 `Intl.Locale.prototype.getNumberingSystems()`.
+pub fn IntlLocale.numbering_systems(loc: IntlLocale) -> Vec<str> {
+    if loc.numbering_system() is .Some(nu) {
+        return [nu]
+    }
+    let max: (str, str, str) = loc_add_likely_triple(loc.inner.language, loc.inner.script, loc.inner.territory)
+    [li_default_numsys(max.0, max.1, max.2)]
+}
+
+/// ECMA-402 `Intl.Locale.prototype.getTextInfo()`.
+pub fn IntlLocale.text_info(loc: IntlLocale) -> TextInfo {
+    let script: str = match loc.inner.script {
+        .Some(sc) => sc.clone()
+        .None => loc_add_likely_triple(loc.inner.language, .None, loc.inner.territory).1
+    }
+    TextInfo {
+        direction: if li_is_rtl_script(script) { .Rtl } else { .Ltr }
+    }
+}
+
+/// ECMA-402 `Intl.Locale.prototype.getTimeZones()`.
+/// Returns `.None` (`undefined` in JS) when the locale has no explicit region subtag.
+pub fn IntlLocale.time_zones(loc: IntlLocale) -> Option<Vec<str>> {
+    let .Some(rg) = loc.inner.territory else { return .None }
+    li_region_time_zones(rg)
+}
+
+/// ECMA-402 `Intl.getCanonicalLocales(locales)`.
+/// Parses, canonicalizes (incl. CLDR 49 language/territory aliases), and deduplicates BCP 47 tags.
+pub fn get_canonical_locales(tags: [str]) -> Vec<str> fails { bintl.IntlError } {
+    let out: Vec<str> = []
+    for tag in tags {
+        let parsed: bintl.Locale = bintl.parse_locale(tag)?
+        let canon: str = loc_canonicalize_locale(parsed).to_str()
+        if !out.contains(canon) {
+            out.push(canon)
+        }
+    }
+    out
+}
+
+priv fn loc_is_available_lookup(cand: bintl.Locale, avail_bases: [str]) -> bool needs { bintl.LocaleDataProvider } {
+    let cur_lang: str = cand.language.clone()
+    let cur_script: Option<str> = cand.script.clone()
+    let cur_region: Option<str> = cand.territory.clone()
+
+    loop {
+        let probe: bintl.Locale = bintl.Locale {
+            language: cur_lang.clone()
+            script: cur_script.clone()
+            territory: cur_region.clone()
+            u_extensions: []
+        }
+        let base: str = probe.base_tag()
+        for a in avail_bases {
+            if a == base { return true }
+        }
+        if bintl.LocaleDataProvider.parent_locale_override(base) is .Some(parent) {
+            let pp: Vec<str> = parent.split("-")
+            cur_lang = pp[0u64].clone()
+            cur_script = .None
+            cur_region = .None
+            if pp.len() >= 2u64 {
+                if pp[1u64].len() == 4u64 && loc_all_ascii_alpha(pp[1u64]) {
+                    cur_script = .Some(pp[1u64].clone())
+                    if pp.len() >= 3u64 { cur_region = .Some(pp[2u64].clone()) }
+                } else {
+                    cur_region = .Some(pp[1u64].clone())
+                }
+            }
+        } else if cur_region.is_some() {
+            cur_region = .None
+        } else if cur_script.is_some() {
+            cur_script = .None
+        } else {
+            break
+        }
+    }
+    false
+}
+
+/// ECMA-402 `supportedLocalesOf(requested, available)` using `lookup` matching.
+pub fn supported_locales_of(requested: [str], available: [str]) -> Vec<str> needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    let avail_bases: Vec<str> = Vec.with_capacity<str>(available.len())
+    for a in available {
+        let parsed: bintl.Locale = bintl.parse_locale(a)?
+        let base: str = loc_canonicalize_locale(parsed).base_tag()
+        if !avail_bases.contains(base) {
+            avail_bases.push(base)
+        }
+    }
+    let out: Vec<str> = []
+    for req in requested {
+        let parsed: bintl.Locale = bintl.parse_locale(req)?
+        let canon: bintl.Locale = loc_canonicalize_locale(parsed)
+        let tag: str = canon.to_str()
+        if !out.contains(tag) && loc_is_available_lookup(canon, avail_bases.view_of()) {
+            out.push(tag)
+        }
+    }
+    out
+}
+
+/// ECMA-402 `Intl.supportedValuesOf(key)` covering all 6 keys:
+/// `"calendar"`, `"collation"`, `"currency"`, `"numberingSystem"`, `"timeZone"`, and `"unit"`.
+/// `"timeZone"` delegates directly to `bintl.TimeZoneProvider.supported_time_zones()`.
+pub fn supported_values_of(key: str) -> Vec<str> needs { bintl.TimeZoneProvider } fails { bintl.IntlError } {
+    match key {
+        "calendar" => [
+            "buddhist", "chinese", "coptic", "dangi", "ethioaa", "ethiopic",
+            "gregory", "hebrew", "indian", "islamic-civil", "islamic-tbla",
+            "islamic-umalqura", "iso8601", "japanese", "persian", "roc"
+        ]
+        "collation" => [
+            "compat", "dict", "emoji", "eor", "phonebk", "phonetic",
+            "pinyin", "searchjl", "stroke", "trad", "unihan", "zhuyin"
+        ]
+        "currency" => [
+            "AED", "AFN", "ALL", "AMD", "AOA", "ARS", "AUD", "AWG", "AZN",
+            "BAM", "BBD", "BDT", "BGN", "BHD", "BIF", "BMD", "BND", "BOB",
+            "BRL", "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHF",
+            "CLP", "CNY", "COP", "CRC", "CUC", "CUP", "CVE", "CZK", "DJF",
+            "DKK", "DOP", "DZD", "EGP", "ERN", "ETB", "EUR", "FJD", "FKP",
+            "GBP", "GEL", "GHS", "GIP", "GMD", "GNF", "GTQ", "GYD", "HKD",
+            "HNL", "HTG", "HUF", "IDR", "ILS", "INR", "IQD", "IRR", "ISK",
+            "JMD", "JOD", "JPY", "KES", "KGS", "KHR", "KMF", "KPW", "KRW",
+            "KWD", "KYD", "KZT", "LAK", "LBP", "LKR", "LRD", "LSL", "LYD",
+            "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP", "MRU", "MUR",
+            "MVR", "MWK", "MXN", "MYR", "MZN", "NAD", "NGN", "NIO", "NOK",
+            "NPR", "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN",
+            "PYG", "QAR", "RON", "RSD", "RUB", "RWF", "SAR", "SBD", "SCR",
+            "SDG", "SEK", "SGD", "SHP", "SLE", "SOS", "SRD", "SSP", "STN",
+            "SYP", "SZL", "THB", "TJS", "TMT", "TND", "TOP", "TRY", "TTD",
+            "TWD", "TZS", "UAH", "UGX", "USD", "UYU", "UZS", "VED", "VES",
+            "VND", "VUV", "WST", "XAF", "XCD", "XCG", "XOF", "XPF", "YER",
+            "ZAR", "ZMW", "ZWG"
+        ]
+        "numberingSystem" => [
+            "adlm", "ahom", "arab", "arabext", "bali", "beng", "bhks", "brah",
+            "cakm", "cham", "deva", "diak", "fullwide", "gara", "gong", "gonm",
+            "gujr", "gukh", "guru", "hanidec", "hmng", "hmnp", "java", "kali",
+            "kawi", "khmr", "knda", "krai", "lana", "lanatham", "laoo", "latn",
+            "lepc", "limb", "mathbold", "mathdbl", "mathmono", "mathsanb",
+            "mathsans", "mlym", "modi", "mong", "mroo", "mtei", "mymr",
+            "mymrepka", "mymrpao", "mymrshan", "mymrtlng", "nagm", "newa",
+            "nkoo", "olck", "onao", "orya", "osma", "outlined", "rohg", "saur",
+            "segment", "shrd", "sind", "sinh", "sora", "sund", "sunu", "takr",
+            "talu", "tamldec", "telu", "thai", "tibt", "tirh", "tnsa", "tols", "vaii",
+            "wara", "wcho"
+        ]
+        "timeZone" => bintl.TimeZoneProvider.supported_time_zones()
+        "unit" => [
+            "acre", "bit", "byte", "celsius", "centimeter", "day", "degree",
+            "fahrenheit", "fluid-ounce", "foot", "gallon", "gigabit", "gigabyte",
+            "gram", "hectare", "hour", "inch", "kilobit", "kilobyte", "kilogram",
+            "kilometer", "liter", "megabit", "megabyte", "meter", "microsecond",
+            "mile", "mile-scandinavian", "milliliter", "millimeter", "millisecond",
+            "minute", "month", "nanosecond", "ounce", "percent", "petabyte",
+            "pound", "second", "stone", "terabit", "terabyte", "week", "yard",
+            "year"
+        ]
+        _ => fail .InvalidOptions("`$key` is not a supported key for supportedValuesOf")
+    }
+}

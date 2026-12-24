@@ -1,0 +1,282 @@
+namespace bintl_ecma402
+
+/// Options for ECMA-402 `Intl.ListFormat`.
+@derive(Copy, Eq)
+pub struct EcmaListOptions {
+    pub list_type: bintl.ListType = .And
+    pub style: bintl.ListStyle = .Long
+}
+
+/// Default `EcmaListOptions` (`conjunction`, `long`).
+pub fn EcmaListOptions.default() -> EcmaListOptions {
+    EcmaListOptions {
+        list_type: .And
+        style: .Long
+    }
+}
+
+/// Canonical ECMA-402 `type` string for `bintl.ListType`.
+pub fn list_type_as_str(t: bintl.ListType) -> str {
+    match t {
+        .And => "conjunction"
+        .Or => "disjunction"
+        .Unit => "unit"
+    }
+}
+
+/// Parses an ECMA-402 `ListFormat` `type` option string.
+pub fn parse_list_type(text: str) -> bintl.ListType fails { bintl.IntlError } {
+    match text {
+        "conjunction" => .And
+        "disjunction" => .Or
+        "unit" => .Unit
+        _ => fail .InvalidOptions("`$text` is not a valid ListFormat type")
+    }
+}
+
+/// Canonical ECMA-402 `style` string for `bintl.ListStyle`.
+pub fn list_style_as_str(s: bintl.ListStyle) -> str {
+    match s {
+        .Long => "long"
+        .Short => "short"
+        .Narrow => "narrow"
+    }
+}
+
+/// Parses an ECMA-402 `ListFormat` `style` option string.
+pub fn parse_list_style(text: str) -> bintl.ListStyle fails { bintl.IntlError } {
+    match text {
+        "long" => .Long
+        "short" => .Short
+        "narrow" => .Narrow
+        _ => fail .InvalidOptions("`$text` is not a valid ListFormat style")
+    }
+}
+
+/// Resolved options returned by `EcmaListFormat.resolved_options`.
+@derive(Eq)
+pub struct ResolvedListFormatOptions {
+    pub locale: str
+    pub list_type: bintl.ListType
+    pub style: bintl.ListStyle
+}
+
+/// Full ECMA-402 `Intl.ListFormat` supporting `format` and `format_to_parts`.
+pub struct EcmaListFormat {
+    priv locale_tag: str
+    priv lang: str
+    priv list_type: bintl.ListType
+    priv style: bintl.ListStyle
+    priv pattern: bintl.ListPattern
+}
+
+priv fn lf_list_type_code(t: bintl.ListType) -> u8 {
+    match t {
+        .And => 0u8
+        .Or => 1u8
+        .Unit => 2u8
+    }
+}
+
+priv fn lf_list_style_code(s: bintl.ListStyle) -> u8 {
+    match s {
+        .Long => 0u8
+        .Short => 1u8
+        .Narrow => 2u8
+    }
+}
+
+priv fn lf_ascii_fold_lower(cp: u32) -> u32 {
+    if cp >= 0x41u32 && cp <= 0x5au32 { cp + 32u32 } else { cp }
+}
+
+priv fn lf_is_es_o_vowel(cp: u32) -> bool {
+    let c: u32 = lf_ascii_fold_lower(cp)
+    c == 0x6fu32 || c == 0xf3u32 || c == 0xd3u32 || c == 0xf2u32 || c == 0xd2u32 || c == 0xf4u32 || c == 0xd4u32
+}
+
+priv fn lf_is_es_i_vowel(cp: u32) -> bool {
+    let c: u32 = lf_ascii_fold_lower(cp)
+    c == 0x69u32 || c == 0xedu32 || c == 0xcdu32 || c == 0xecu32 || c == 0xccu32 || c == 0xeeu32 || c == 0xceu32
+}
+
+priv fn lf_is_es_diphthong_after_i(cp: u32) -> bool {
+    let c: u32 = lf_ascii_fold_lower(cp)
+    c == 0x61u32 || c == 0xe1u32 || c == 0xc1u32
+        || c == 0x65u32 || c == 0xe9u32 || c == 0xc9u32
+        || c == 0x6fu32 || c == 0xf3u32 || c == 0xd3u32
+        || c == 0x75u32 || c == 0xfau32 || c == 0xdau32
+}
+
+priv fn lf_starts_with_es_o_sound(s: str) -> bool {
+    let trimmed: str = s.trim()
+    if trimmed.is_empty() { return false }
+    let d0: std.text.Decoded = std.text.decode_char(trimmed, 0u64)
+    let c0: u32 = lf_ascii_fold_lower(d0.c)
+    if lf_is_es_o_vowel(c0) { return true }
+    if c0 == 0x68u32 && d0.len < trimmed.len() {
+        let d1: std.text.Decoded = std.text.decode_char(trimmed, d0.len)
+        return lf_is_es_o_vowel(d1.c)
+    }
+    false
+}
+
+priv fn lf_starts_with_es_i_sound(s: str) -> bool {
+    let trimmed: str = s.trim()
+    if trimmed.is_empty() { return false }
+    let d0: std.text.Decoded = std.text.decode_char(trimmed, 0u64)
+    let c0: u32 = lf_ascii_fold_lower(d0.c)
+    if lf_is_es_i_vowel(c0) {
+        if d0.len < trimmed.len() {
+            let d1: std.text.Decoded = std.text.decode_char(trimmed, d0.len)
+            if lf_is_es_diphthong_after_i(d1.c) { return false }
+        }
+        return true
+    }
+    if c0 == 0x68u32 && d0.len < trimmed.len() {
+        let d1: std.text.Decoded = std.text.decode_char(trimmed, d0.len)
+        if lf_is_es_i_vowel(d1.c) {
+            let next_at: u64 = d0.len + d1.len
+            if next_at < trimmed.len() {
+                let d2: std.text.Decoded = std.text.decode_char(trimmed, next_at)
+                if lf_is_es_diphthong_after_i(d2.c) { return false }
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv fn lf_contextual_template(lang: str, list_type: bintl.ListType, tmpl: str, next_item: str) -> str {
+    if lang == "es" {
+        match list_type {
+            .Or => {
+                if lf_starts_with_es_o_sound(next_item) {
+                    return tmpl.replace(" o ", " u ")
+                }
+            }
+            .And => {
+                if lf_starts_with_es_i_sound(next_item) {
+                    return tmpl.replace(" y ", " e ")
+                }
+            }
+            .Unit => {}
+        }
+    }
+    tmpl.clone()
+}
+
+/// Joins two part streams according to a CLDR `{0}...{1}` list template, emitting literal text
+/// around/between `{0}` and `{1}` as `PartKind.Literal`.
+priv fn lf_apply_template_parts(tmpl: str, move first: Vec<FormatPart>, move second: Vec<FormatPart>) -> Vec<FormatPart> {
+    let out: Vec<FormatPart> = Vec.with_capacity<FormatPart>(first.len() + second.len() + 3u64)
+    let lit_start: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = tmpl.len()
+    let used_first: bool = false
+    let used_second: bool = false
+    while i < n {
+        if i + 2u64 < n && tmpl.byte(i) == '{' && tmpl.byte(i + 2u64) == '}' {
+            let tag: u8 = tmpl.byte(i + 1u64)
+            if tag == '0' && !used_first {
+                if i > lit_start {
+                    let seg: view str = tmpl[lit_start..i]
+                    out.push(FormatPart.literal(seg.to_owned()))
+                }
+                for p in first {
+                    out.push(p.clone())
+                }
+                used_first = true
+                i += 3u64
+                lit_start = i
+                continue
+            }
+            if tag == '1' && !used_second {
+                if i > lit_start {
+                    let seg: view str = tmpl[lit_start..i]
+                    out.push(FormatPart.literal(seg.to_owned()))
+                }
+                for p in second {
+                    out.push(p.clone())
+                }
+                used_second = true
+                i += 3u64
+                lit_start = i
+                continue
+            }
+        }
+        i += 1u64
+    }
+    if n > lit_start {
+        let tail: view str = tmpl[lit_start..n]
+        out.push(FormatPart.literal(tail.to_owned()))
+    }
+    out
+}
+
+/// Creates a new `EcmaListFormat` for `locale` and `options`.
+pub fn EcmaListFormat.new(locale: bintl.Locale, options: EcmaListOptions) -> EcmaListFormat needs { bintl.LocaleDataProvider } {
+    let territory: str = locale.territory.clone() ?? ""
+    let pat: bintl.ListPattern = bintl.LocaleDataProvider.list_pattern(
+        locale.language,
+        territory,
+        lf_list_type_code(options.list_type),
+        lf_list_style_code(options.style),
+    )
+    EcmaListFormat {
+        locale_tag: locale.base_tag()
+        lang: locale.language.clone()
+        list_type: options.list_type
+        style: options.style
+        pattern: pat
+    }
+}
+
+/// Returns the resolved options of this `EcmaListFormat`.
+pub fn EcmaListFormat.resolved_options(fmt: EcmaListFormat) -> ResolvedListFormatOptions {
+    ResolvedListFormatOptions {
+        locale: fmt.locale_tag.clone()
+        list_type: fmt.list_type
+        style: fmt.style
+    }
+}
+
+/// Formats a list of pre-partitioned elements (used internally by `DurationFormat`), joining them
+/// with the locale's list pattern literals.
+pub fn EcmaListFormat.format_part_groups(fmt: EcmaListFormat, groups: [Vec<FormatPart>]) -> Vec<FormatPart> {
+    let n: u64 = groups.len()
+    if n == 0u64 { return [] }
+    if n == 1u64 { return groups[0u64].clone() }
+    if n == 2u64 {
+        let second_text: str = parts_to_str(groups[1u64])
+        let tmpl: str = lf_contextual_template(fmt.lang, fmt.list_type, fmt.pattern.pair, second_text)
+        return lf_apply_template_parts(tmpl, groups[0u64].clone(), groups[1u64].clone())
+    }
+    let second_text: str = parts_to_str(groups[1u64])
+    let start_tmpl: str = lf_contextual_template(fmt.lang, fmt.list_type, fmt.pattern.start, second_text)
+    let acc: Vec<FormatPart> = lf_apply_template_parts(start_tmpl, groups[0u64].clone(), groups[1u64].clone())
+    for i in 2u64..(n - 1u64) {
+        let item_text: str = parts_to_str(groups[i])
+        let mid_tmpl: str = lf_contextual_template(fmt.lang, fmt.list_type, fmt.pattern.middle, item_text)
+        acc = lf_apply_template_parts(mid_tmpl, move acc, groups[i].clone())
+    }
+    let last_text: str = parts_to_str(groups[n - 1u64])
+    let end_tmpl: str = lf_contextual_template(fmt.lang, fmt.list_type, fmt.pattern.end, last_text)
+    lf_apply_template_parts(end_tmpl, move acc, groups[n - 1u64].clone())
+}
+
+/// Formats `items` as a list of `PartKind.Element` and `PartKind.Literal` parts.
+pub fn EcmaListFormat.format_to_parts(fmt: EcmaListFormat, items: [str]) -> Vec<FormatPart> {
+    let n: u64 = items.len()
+    if n == 0u64 { return [] }
+    let groups: Vec<Vec<FormatPart>> = Vec.with_capacity<Vec<FormatPart>>(n)
+    for item in items {
+        groups.push([FormatPart.new(.Element, item)])
+    }
+    fmt.format_part_groups(groups)
+}
+
+/// Formats `items` into a single localized string (derived directly from `format_to_parts`).
+pub fn EcmaListFormat.format(fmt: EcmaListFormat, items: [str]) -> str {
+    parts_to_str(fmt.format_to_parts(items))
+}

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing Git tag to release (e.g. v0.1.2)"
+        description: "Existing Git tag to release (e.g. v0.2.0)"
         required: true
         type: string
 
@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 env:
-  BLOOD_VERSION: "0.0.19"
+  BLOOD_VERSION: "0.0.22"
 
 jobs:
   release:
@@ -46,10 +46,16 @@ jobs:
         with:
           ref: ${{ steps.meta.outputs.tag }}
 
-      - name: Verify package.blood versions match tag
+      - name: Verify all 6 package.blood versions match tag
         run: |
           set -euo pipefail
-          for manifest in pkg/bintl/package.blood pkg/bintl_calendars/package.blood pkg/bintl_tz/package.blood; do
+          for manifest in \
+            pkg/bintl/package.blood \
+            pkg/bintl_calendars/package.blood \
+            pkg/bintl_tz/package.blood \
+            pkg/bintl_tz_full/package.blood \
+            pkg/bintl_ecma402/package.blood \
+            pkg/bintl_locales_full/package.blood; do
             PKG_VER=$(awk -F'"' '/^[[:space:]]*version:[[:space:]]*"/ { print $2; exit }' "$manifest")
             if [ "$PKG_VER" != "${{ steps.meta.outputs.version }}" ]; then
               echo "::error::$manifest version '$PKG_VER' does not match tag '${{ steps.meta.outputs.tag }}'"
@@ -58,12 +64,13 @@ jobs:
             echo "Verified $manifest version == $PKG_VER"
           done
 
-      - name: Ensure Clang 16+
+      - name: Ensure Clang 16+ & lld
         run: |
-          if ! command -v clang >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y clang
+          if ! command -v clang >/dev/null 2>&1 || ! command -v wasm-ld >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y clang lld
           fi
           clang --version
+          wasm-ld --version
 
       - name: Install Blood v${{ env.BLOOD_VERSION }}
         run: |
@@ -75,12 +82,14 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           "$HOME/.blood/bin/blood" --version
 
-      - name: Full release gate (check, lint, test)
+      - name: Full release gate (check, lint, test, core size audit)
         run: |
+          set -euo pipefail
           blood pkg fetch
           blood check
           blood lint
           blood test --release --all-reaching
+          python3 tools/check_core_size.py
 
       - name: Build source archive & SHA256SUMS.txt
         run: |
@@ -108,7 +117,7 @@ jobs:
           blood pkg add github:${{ github.repository }}@${TAG} --path pkg/bintl
           \`\`\`
 
-          Or in \`package.blood\`:
+          Or in \`package.blood\` (add only the modular addons you need):
 
           \`\`\`blood
           Dep {
@@ -117,7 +126,9 @@ jobs:
           }
           \`\`\`
 
-          Verified with Blood \`v${BLOOD_VERSION}\`: \`blood check\`, \`blood lint\` (0 findings), and \`blood test --release --all-reaching\`.
+          Optional workspace addons: \`pkg/bintl_calendars\`, \`pkg/bintl_tz\`, \`pkg/bintl_tz_full\`, \`pkg/bintl_locales_full\`, and \`pkg/bintl_ecma402\`.
+
+          Verified with Blood \`v${BLOOD_VERSION}\`: \`blood check\`, \`blood lint\` (0 findings), \`blood test --release --all-reaching\`, and \`python3 tools/check_core_size.py\`.
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then

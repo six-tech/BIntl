@@ -1,5 +1,5 @@
 # BloodyRelease configuration for BIntl.
-# Keeps all 3 workspace members aligned on a single vX.Y.Z tag;
+# Keeps all 6 workspace members aligned on a single vX.Y.Z tag;
 # existing `.github/workflows/release.yml` publishes GitHub Releases.
 
 [workspace]
@@ -27,4 +27,16 @@ version_group = "bintl"
 
 [[package]]
 name = "bintl.tz"
+version_group = "bintl"
+
+[[package]]
+name = "bintl.tz_full"
+version_group = "bintl"
+
+[[package]]
+name = "bintl.ecma402"
+version_group = "bintl"
+
+[[package]]
+name = "bintl.locales_full"
 version_group = "bintl"

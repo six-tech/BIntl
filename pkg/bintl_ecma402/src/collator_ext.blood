@@ -1,0 +1,570 @@
+namespace bintl_ecma402
+
+/// ECMA-402 `Intl.Collator` `usage` option.
+@derive(Copy, Eq)
+pub enum CollatorUsage {
+    Sort
+    Search
+}
+
+/// Canonical ECMA-402 string name for `CollatorUsage`.
+pub fn CollatorUsage.as_str(u: CollatorUsage) -> str {
+    match u {
+        .Sort => "sort"
+        .Search => "search"
+    }
+}
+
+/// Parses an ECMA-402 `Collator` `usage` option string.
+pub fn CollatorUsage.parse(text: str) -> CollatorUsage fails { bintl.IntlError } {
+    match text {
+        "sort" => .Sort
+        "search" => .Search
+        _ => fail .InvalidOptions("`$text` is not a valid Collator usage")
+    }
+}
+
+impl std.Show for CollatorUsage {
+    pub fn show(u: CollatorUsage, mut out: str) {
+        out.push(u.as_str())
+    }
+}
+
+/// ECMA-402 `Intl.Collator` `caseFirst` option.
+@derive(Copy, Eq)
+pub enum EcmaCaseFirst {
+    Upper
+    Lower
+    False
+}
+
+/// Canonical ECMA-402 string name for `EcmaCaseFirst`.
+pub fn EcmaCaseFirst.as_str(cf: EcmaCaseFirst) -> str {
+    match cf {
+        .Upper => "upper"
+        .Lower => "lower"
+        .False => "false"
+    }
+}
+
+/// Parses an ECMA-402 `caseFirst` option string.
+pub fn EcmaCaseFirst.parse(text: str) -> EcmaCaseFirst fails { bintl.IntlError } {
+    match text {
+        "upper" => .Upper
+        "lower" => .Lower
+        "false" => .False
+        _ => fail .InvalidOptions("`$text` is not a valid caseFirst option")
+    }
+}
+
+impl std.Show for EcmaCaseFirst {
+    pub fn show(cf: EcmaCaseFirst, mut out: str) {
+        out.push(cf.as_str())
+    }
+}
+
+/// Options for ECMA-402 `Collator`.
+@derive(Eq)
+pub struct CollatorOptions {
+    pub usage: CollatorUsage = .Sort
+    pub sensitivity: Option<bintl.Sensitivity> = .None
+    pub ignore_punctuation: bool = false
+    pub numeric: Option<bool> = .None
+    pub case_first: Option<EcmaCaseFirst> = .None
+    pub collation: Option<str> = .None
+}
+
+/// Default `CollatorOptions` (`Sort`, `Variant`, non-numeric, `case_first: False`, keep punctuation).
+pub fn CollatorOptions.default() -> CollatorOptions {
+    CollatorOptions {}
+}
+
+/// Resolved options returned by `Collator.resolved_options()`.
+@derive(Eq)
+pub struct ResolvedCollatorOptions {
+    pub locale: str
+    pub usage: CollatorUsage
+    pub sensitivity: bintl.Sensitivity
+    pub ignore_punctuation: bool
+    pub collation: str
+    pub numeric: bool
+    pub case_first: EcmaCaseFirst
+}
+
+/// Extended ECMA-402 `Intl.Collator` powered by pinned `nfd` (`tedin7/blood-nfd@v0.3.0`),
+/// 10 UCA folds, 14 language-group tailorings, Turkish `I`/`İ` casing, numeric collation,
+/// and `-u-kn` / `-u-kf-*` / `-u-co-*` resolution.
+@derive(Eq)
+pub struct Collator {
+    priv locale_str: str
+    priv lang: str
+    priv usage: CollatorUsage
+    priv sensitivity: bintl.Sensitivity
+    priv ignore_punctuation: bool
+    priv collation: str
+    priv numeric: bool
+    priv case_first: EcmaCaseFirst
+}
+
+priv fn col_supported_collation(co: str) -> bool {
+    match co {
+        "compat" | "dict" | "emoji" | "eor" | "phonebk" | "phonetic"
+        | "pinyin" | "searchjl" | "stroke" | "trad" | "unihan" | "zhuyin" => true
+        _ => false
+    }
+}
+
+/// Creates an ECMA-402 `Collator` for `locale` and `options`, resolving `-u-kn`, `-u-kf-*`, and `-u-co-*`.
+pub fn Collator.new(locale: bintl.Locale, options: CollatorOptions = CollatorOptions {}) -> Collator {
+    let resolved_numeric: bool = match options.numeric {
+        .Some(v) => v
+        .None => match locale.u_extension("kn") {
+            .Some(v) => v != "false"
+            .None => false
+        }
+    }
+    let resolved_kf: EcmaCaseFirst = match options.case_first {
+        .Some(cf) => cf
+        .None => match locale.u_extension("kf") {
+            .Some("upper") => .Upper
+            .Some("lower") => .Lower
+            _ => .False
+        }
+    }
+    let resolved_sens: bintl.Sensitivity = options.sensitivity ?? .Variant
+    let resolved_co: str = match options.usage {
+        .Search => "default"
+        .Sort => {
+            let cand: str = options.collation.clone() ?? (locale.u_extension("co") ?? "")
+            if !cand.is_empty() && col_supported_collation(cand) { cand } else { "default" }
+        }
+    }
+    Collator {
+        locale_str: locale.to_str()
+        lang: locale.language.clone()
+        usage: options.usage
+        sensitivity: resolved_sens
+        ignore_punctuation: options.ignore_punctuation
+        collation: resolved_co
+        numeric: resolved_numeric
+        case_first: resolved_kf
+    }
+}
+
+/// Returns the ECMA-402 resolved options for this `Collator`.
+pub fn Collator.resolved_options(c: Collator) -> ResolvedCollatorOptions {
+    ResolvedCollatorOptions {
+        locale: c.locale_str.clone()
+        usage: c.usage
+        sensitivity: c.sensitivity
+        ignore_punctuation: c.ignore_punctuation
+        collation: c.collation.clone()
+        numeric: c.numeric
+        case_first: c.case_first
+    }
+}
+
+// Primary weight groups: spaces & punctuation < digits < letters.
+priv const COL_PUNCT: u32 = 0x01000000u32
+priv const COL_DIGIT: u32 = 0x02000000u32
+priv const COL_LETTER: u32 = 0x03000000u32
+priv const COL_LETTER_GAP: u32 = 16u32
+
+priv fn col_letter_primary(cp: u32) -> u32 {
+    COL_LETTER + cp * COL_LETTER_GAP
+}
+
+@derive(Copy, Eq)
+priv struct ColTailorHit {
+    after_base: u32
+    rank: u32
+    variant: u32
+}
+
+/// Matches a language's single-letter tailoring in NFD `(base_lower_cp, opt_combining_mark)`.
+/// Covers all 14 language groups: `sv`, `fi`, `da/nb/nn/no`, `es`, `tr/az`, `pl`,
+/// `cs/sk`, `et`, `hu`, `ro`, `is`, `lt`, `lv`, `hr/bs/sl`.
+/// Returns `(after_base_cp, rank, variant_secondary)`.
+priv fn col_match_tailored(lang: str, base: u32, mark: u32) -> Option<ColTailorHit> {
+    match lang {
+        "sv" | "fi" => {
+            if base == 0x61u32 && mark == 0x030au32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x61u32 && mark == 0x0308u32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 2u32, variant: 0u32 }) }
+            if base == 0xe6u32 && mark == 0u32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 2u32, variant: 1u32 }) }
+            if base == 0x6fu32 && mark == 0x0308u32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 3u32, variant: 0u32 }) }
+            if base == 0xf8u32 && mark == 0u32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 3u32, variant: 1u32 }) }
+            .None
+        }
+        "da" | "nb" | "nn" | "no" => {
+            if base == 0xe6u32 && mark == 0u32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x61u32 && mark == 0x0308u32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 1u32, variant: 1u32 }) }
+            if base == 0xf8u32 && mark == 0u32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 2u32, variant: 0u32 }) }
+            if base == 0x6fu32 && mark == 0x0308u32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 2u32, variant: 1u32 }) }
+            if base == 0x61u32 && mark == 0x030au32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 3u32, variant: 0u32 }) }
+            .None
+        }
+        "es" => {
+            if base == 0x6eu32 && mark == 0x0303u32 { return .Some(ColTailorHit { after_base: 0x6eu32, rank: 1u32, variant: 0u32 }) }
+            .None
+        }
+        "tr" | "az" => {
+            if base == 0x63u32 && mark == 0x0327u32 { return .Some(ColTailorHit { after_base: 0x63u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x67u32 && mark == 0x0306u32 { return .Some(ColTailorHit { after_base: 0x67u32, rank: 1u32, variant: 0u32 }) }
+            // Dotless ı (folds to 'i') precedes dotted i ('i' moves after 'i').
+            if base == 0x69u32 && mark == 0u32 { return .Some(ColTailorHit { after_base: 0x69u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x6fu32 && mark == 0x0308u32 { return .Some(ColTailorHit { after_base: 0x6fu32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x73u32 && mark == 0x0327u32 { return .Some(ColTailorHit { after_base: 0x73u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x75u32 && mark == 0x0308u32 { return .Some(ColTailorHit { after_base: 0x75u32, rank: 1u32, variant: 0u32 }) }
+            .None
+        }
+        "pl" => {
+            if base == 0x61u32 && mark == 0x0328u32 { return .Some(ColTailorHit { after_base: 0x61u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x63u32 && mark == 0x0301u32 { return .Some(ColTailorHit { after_base: 0x63u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x65u32 && mark == 0x0328u32 { return .Some(ColTailorHit { after_base: 0x65u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x0142u32 && mark == 0u32 { return .Some(ColTailorHit { after_base: 0x6cu32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x6eu32 && mark == 0x0301u32 { return .Some(ColTailorHit { after_base: 0x6eu32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x6fu32 && mark == 0x0301u32 { return .Some(ColTailorHit { after_base: 0x6fu32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x73u32 && mark == 0x0301u32 { return .Some(ColTailorHit { after_base: 0x73u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x7au32 && mark == 0x0301u32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x7au32 && mark == 0x0307u32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 2u32, variant: 0u32 }) }
+            .None
+        }
+        "cs" | "sk" => {
+            if base == 0x63u32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x63u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x72u32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x72u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x73u32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x73u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x7au32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 1u32, variant: 0u32 }) }
+            .None
+        }
+        "et" => {
+            if base == 0x73u32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x73u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x7au32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x6fu32 && mark == 0x0303u32 { return .Some(ColTailorHit { after_base: 0x77u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x61u32 && mark == 0x0308u32 { return .Some(ColTailorHit { after_base: 0x77u32, rank: 2u32, variant: 0u32 }) }
+            if base == 0x6fu32 && mark == 0x0308u32 { return .Some(ColTailorHit { after_base: 0x77u32, rank: 3u32, variant: 0u32 }) }
+            if base == 0x75u32 && mark == 0x0308u32 { return .Some(ColTailorHit { after_base: 0x77u32, rank: 4u32, variant: 0u32 }) }
+            .None
+        }
+        "hu" => {
+            if base == 0x6fu32 && mark == 0x0308u32 { return .Some(ColTailorHit { after_base: 0x6fu32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x6fu32 && mark == 0x030bu32 { return .Some(ColTailorHit { after_base: 0x6fu32, rank: 1u32, variant: 1u32 }) }
+            if base == 0x75u32 && mark == 0x0308u32 { return .Some(ColTailorHit { after_base: 0x75u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x75u32 && mark == 0x030bu32 { return .Some(ColTailorHit { after_base: 0x75u32, rank: 1u32, variant: 1u32 }) }
+            .None
+        }
+        "ro" => {
+            if base == 0x61u32 && mark == 0x0306u32 { return .Some(ColTailorHit { after_base: 0x61u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x61u32 && mark == 0x0302u32 { return .Some(ColTailorHit { after_base: 0x61u32, rank: 2u32, variant: 0u32 }) }
+            if base == 0x69u32 && mark == 0x0302u32 { return .Some(ColTailorHit { after_base: 0x69u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x73u32 && mark == 0x0326u32 { return .Some(ColTailorHit { after_base: 0x73u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x73u32 && mark == 0x0327u32 { return .Some(ColTailorHit { after_base: 0x73u32, rank: 1u32, variant: 1u32 }) }
+            if base == 0x74u32 && mark == 0x0326u32 { return .Some(ColTailorHit { after_base: 0x74u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x74u32 && mark == 0x0327u32 { return .Some(ColTailorHit { after_base: 0x74u32, rank: 1u32, variant: 1u32 }) }
+            .None
+        }
+        "is" => {
+            if base == 0x61u32 && mark == 0x0301u32 { return .Some(ColTailorHit { after_base: 0x61u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0xf0u32 && mark == 0u32 { return .Some(ColTailorHit { after_base: 0x64u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x65u32 && mark == 0x0301u32 { return .Some(ColTailorHit { after_base: 0x65u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x69u32 && mark == 0x0301u32 { return .Some(ColTailorHit { after_base: 0x69u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x6fu32 && mark == 0x0301u32 { return .Some(ColTailorHit { after_base: 0x6fu32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x75u32 && mark == 0x0301u32 { return .Some(ColTailorHit { after_base: 0x75u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x79u32 && mark == 0x0301u32 { return .Some(ColTailorHit { after_base: 0x79u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0xfeu32 && mark == 0u32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 1u32, variant: 0u32 }) }
+            if base == 0xe6u32 && mark == 0u32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 2u32, variant: 0u32 }) }
+            if base == 0x6fu32 && mark == 0x0308u32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 3u32, variant: 0u32 }) }
+            .None
+        }
+        "lt" => {
+            if base == 0x63u32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x63u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x73u32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x73u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x7au32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 1u32, variant: 0u32 }) }
+            .None
+        }
+        "lv" => {
+            if base == 0x63u32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x63u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x67u32 && mark == 0x0327u32 { return .Some(ColTailorHit { after_base: 0x67u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x6bu32 && mark == 0x0327u32 { return .Some(ColTailorHit { after_base: 0x6bu32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x6cu32 && mark == 0x0327u32 { return .Some(ColTailorHit { after_base: 0x6cu32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x6eu32 && mark == 0x0327u32 { return .Some(ColTailorHit { after_base: 0x6eu32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x73u32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x73u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x7au32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 1u32, variant: 0u32 }) }
+            .None
+        }
+        "hr" | "bs" | "sl" => {
+            if base == 0x63u32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x63u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x63u32 && mark == 0x0301u32 { return .Some(ColTailorHit { after_base: 0x63u32, rank: 2u32, variant: 0u32 }) }
+            if base == 0x0111u32 && mark == 0u32 { return .Some(ColTailorHit { after_base: 0x64u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x73u32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x73u32, rank: 1u32, variant: 0u32 }) }
+            if base == 0x7au32 && mark == 0x030cu32 { return .Some(ColTailorHit { after_base: 0x7au32, rank: 1u32, variant: 0u32 }) }
+            .None
+        }
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+priv struct ColFold {
+    b1: u32
+    b2: u32
+    mark: u32
+}
+
+/// All 10 UCA single-character folds that NFD does not decompose:
+/// `ø, đ/ð, ł, ħ, ŧ, ı, ß, æ, œ, þ`.
+priv fn col_uca_fold(cp: u32) -> Option<ColFold> {
+    match cp {
+        0x00f8u32 => .Some(ColFold { b1: 0x6fu32, b2: 0u32, mark: 0x0338u32 }) // ø -> o
+        0x0111u32 | 0x00f0u32 => .Some(ColFold { b1: 0x64u32, b2: 0u32, mark: 0x0335u32 }) // đ, ð -> d
+        0x0142u32 => .Some(ColFold { b1: 0x6cu32, b2: 0u32, mark: 0x0337u32 }) // ł -> l
+        0x0127u32 => .Some(ColFold { b1: 0x68u32, b2: 0u32, mark: 0x0335u32 }) // ħ -> h
+        0x0167u32 => .Some(ColFold { b1: 0x74u32, b2: 0u32, mark: 0x0335u32 }) // ŧ -> t
+        0x0131u32 => .Some(ColFold { b1: 0x69u32, b2: 0u32, mark: 0x0131u32 }) // ı -> i
+        0x00dfu32 => .Some(ColFold { b1: 0x73u32, b2: 0x73u32, mark: 0x00dfu32 }) // ß -> ss
+        0x00e6u32 => .Some(ColFold { b1: 0x61u32, b2: 0x65u32, mark: 0x00e6u32 }) // æ -> ae
+        0x0153u32 => .Some(ColFold { b1: 0x6fu32, b2: 0x65u32, mark: 0x0153u32 }) // œ -> oe
+        0x00feu32 => .Some(ColFold { b1: 0x74u32, b2: 0x68u32, mark: 0x00feu32 }) // þ -> th
+        _ => .None
+    }
+}
+
+priv struct ColKey {
+    primary: Vec<u32>
+    secondary: Vec<u32>
+    tertiary: Vec<u8>
+}
+
+priv fn col_key_push(mut k: ColKey, primary: u32, upper: bool) {
+    k.primary.push(primary)
+    k.secondary.push(0u32)
+    k.tertiary.push(if upper { 1u8 } else { 0u8 })
+}
+
+@overflow(wrap)
+priv fn col_combine_accent(prev: u32, mark: u32) -> u32 {
+    prev * 0x400u32 + mark
+}
+
+priv fn col_key_accent(mut k: ColKey, mark: u32) {
+    let n: u64 = k.secondary.len()
+    if n > 0u64 {
+        let last: u32 = k.secondary[n - 1u64]
+        k.secondary[n - 1u64] = col_combine_accent(last, mark)
+    }
+}
+
+priv fn col_is_turkic(lang: str) -> bool {
+    lang == "tr" || lang == "az"
+}
+
+priv fn col_is_ascii_digit(cp: u32) -> bool {
+    cp >= 0x30u32 && cp <= 0x39u32
+}
+
+priv fn col_is_other_digit(cp: u32) -> bool {
+    !col_is_ascii_digit(cp) && !std.text.is_alphabetic(std.text.Char(cp)) && std.text.is_alphanumeric(std.text.Char(cp))
+}
+
+priv fn col_build_key(text: str, c: Collator) -> ColKey {
+    let key: ColKey = ColKey { primary: [], secondary: [], tertiary: [] }
+    let decomposed: str = nfd.normalize(text)
+    let scalars: Vec<u32> = Vec.with_capacity<u32>(decomposed.len())
+    for cp: u32 in decomposed.chars() {
+        scalars.push(cp)
+    }
+    let n: u64 = scalars.len()
+    let turkic: bool = col_is_turkic(c.lang)
+    let use_tailoring: bool = c.usage is .Sort
+    let i: u64 = 0u64
+
+    while i < n {
+        let cp: u32 = scalars[i]
+        // Combining mark not already consumed by a base tailoring attaches to previous primary.
+        if nfd.is_mark(cp) {
+            col_key_accent(mut key, cp)
+            i += 1u64
+            continue
+        }
+
+        // Numeric runs (ASCII digits)
+        if col_is_ascii_digit(cp) {
+            if c.numeric {
+                let digits: Vec<u32> = [cp - 0x30u32]
+                let j: u64 = i + 1u64
+                while j < n && col_is_ascii_digit(scalars[j]) {
+                    digits.push(scalars[j] - 0x30u32)
+                    j += 1u64
+                }
+                let start: u64 = 0u64
+                while start + 1u64 < digits.len() && digits[start] == 0u32 {
+                    start += 1u64
+                }
+                let sig_len: u64 = digits.len() - start
+                col_key_push(mut key, COL_DIGIT + 0x10000u32 + sig_len.to_u32(), false)
+                for idx in start..digits.len() {
+                    col_key_push(mut key, COL_DIGIT + digits[idx], false)
+                }
+                i = j
+            } else {
+                col_key_push(mut key, COL_DIGIT + (cp - 0x30u32), false)
+                i += 1u64
+            }
+            continue
+        }
+
+        // Determine lowercase form & uppercase flag (handling Turkish/Azeri `I`/`İ` under NFD).
+        let lower: u32 = cp
+        let upper: bool = false
+        let consumed_dot: bool = false
+        if turkic && cp == 0x0049u32 {
+            // In NFD: `İ` decomposed to `['I', 0x0307]`; bare `'I'` is dotless uppercase `ı`.
+            if i + 1u64 < n && scalars[i + 1u64] == 0x0307u32 {
+                lower = 0x0069u32
+                upper = true
+                consumed_dot = true
+            } else {
+                lower = 0x0131u32
+                upper = true
+            }
+        } else if cp == 0x0130u32 {
+            lower = 0x0069u32
+            upper = true
+        } else {
+            let lc: u32 = std.text.lower_char(std.text.Char(cp))
+            lower = lc
+            upper = lc != cp
+        }
+
+        let next_idx: u64 = if consumed_dot { i + 2u64 } else { i + 1u64 }
+
+        // Check language tailoring on `(lower, next_mark)` first, then `(lower, 0)`.
+        if use_tailoring {
+            if next_idx < n && nfd.is_mark(scalars[next_idx]) {
+                if col_match_tailored(c.lang, lower, scalars[next_idx]) is .Some(th) {
+                    col_key_push(mut key, col_letter_primary(th.after_base) + th.rank, upper)
+                    col_key_accent(mut key, th.variant)
+                    i = next_idx + 1u64
+                    continue
+                }
+            }
+            if col_match_tailored(c.lang, lower, 0u32) is .Some(th) {
+                col_key_push(mut key, col_letter_primary(th.after_base) + th.rank, upper)
+                col_key_accent(mut key, th.variant)
+                i = next_idx
+                continue
+            }
+        }
+
+        // Check German `de-u-co-phonebk` umlaut expansions (`ä -> ae`, `ö -> oe`, `ü -> ue`)
+        if use_tailoring && c.lang == "de" && c.collation == "phonebk" && next_idx < n && scalars[next_idx] == 0x0308u32 {
+            if lower == 0x61u32 || lower == 0x6fu32 || lower == 0x75u32 {
+                col_key_push(mut key, col_letter_primary(lower), upper)
+                col_key_push(mut key, col_letter_primary(0x65u32), upper)
+                col_key_accent(mut key, 0x0308u32)
+                i = next_idx + 1u64
+                continue
+            }
+        }
+
+        // Check 10 UCA folds
+        if col_uca_fold(lower) is .Some(fold) {
+            col_key_push(mut key, col_letter_primary(fold.b1), upper)
+            if fold.b2 != 0u32 {
+                col_key_push(mut key, col_letter_primary(fold.b2), upper)
+            }
+            col_key_accent(mut key, fold.mark)
+            i = next_idx
+            continue
+        }
+
+        // Alphabetic, non-ASCII numeric, or punctuation/whitespace
+        if std.text.is_alphabetic(std.text.Char(lower)) {
+            col_key_push(mut key, col_letter_primary(lower), upper)
+        } else if col_is_other_digit(lower) {
+            col_key_push(mut key, COL_DIGIT + 0x20000u32 + lower, false)
+        } else if !c.ignore_punctuation {
+            col_key_push(mut key, COL_PUNCT + lower, false)
+        }
+        i = next_idx
+    }
+    key
+}
+
+priv fn col_cmp_u32_slice(a: [u32], b: [u32]) -> Ordering {
+    let m: u64 = std.num.min(a.len, b.len)
+    for i in 0u64..m {
+        if a[i] < b[i] { return .Less }
+        if a[i] > b[i] { return .Greater }
+    }
+    if a.len < b.len { .Less } else if a.len > b.len { .Greater } else { .Equal }
+}
+
+priv fn col_cmp_u8_slice(a: [u8], b: [u8]) -> Ordering {
+    let m: u64 = std.num.min(a.len, b.len)
+    for i in 0u64..m {
+        if a[i] < b[i] { return .Less }
+        if a[i] > b[i] { return .Greater }
+    }
+    if a.len < b.len { .Less } else if a.len > b.len { .Greater } else { .Equal }
+}
+
+priv fn col_reverse_ord(ord: Ordering) -> Ordering {
+    match ord {
+        .Less => .Greater
+        .Greater => .Less
+        .Equal => .Equal
+    }
+}
+
+priv fn col_compare_keys(c: Collator, ka: ColKey, kb: ColKey) -> Ordering {
+    let ord: Ordering = col_cmp_u32_slice(ka.primary.view_of(), kb.primary.view_of())
+    if !(ord is .Equal) { return ord }
+    if c.sensitivity is .Accent || c.sensitivity is .Variant {
+        let s_ord: Ordering = col_cmp_u32_slice(ka.secondary.view_of(), kb.secondary.view_of())
+        if !(s_ord is .Equal) { return s_ord }
+    }
+    if c.sensitivity is .Case || c.sensitivity is .Variant {
+        let t_ord: Ordering = col_cmp_u8_slice(ka.tertiary.view_of(), kb.tertiary.view_of())
+        if !(t_ord is .Equal) {
+            return if c.case_first is .Upper { col_reverse_ord(t_ord) } else { t_ord }
+        }
+    }
+    .Equal
+}
+
+/// Compares `a` and `b` according to this collator's locale, tailoring, and options.
+pub fn Collator.compare(c: Collator, a: str, b: str) -> Ordering {
+    if a == b { return .Equal }
+    let ka: ColKey = col_build_key(a, c)
+    let kb: ColKey = col_build_key(b, c)
+    col_compare_keys(c, ka, kb)
+}
+
+/// Sorts `items` in place in this collator's order (stable).
+pub fn Collator.sort(c: Collator, mut items: Vec<str>) {
+    let n: u64 = items.len()
+    if n < 2u64 { return }
+    let keys: Vec<ColKey> = Vec.with_capacity<ColKey>(n)
+    let order: Vec<u64> = Vec.with_capacity<u64>(n)
+    let cur_at: Vec<u64> = Vec.with_capacity<u64>(n)
+    let where_is: Vec<u64> = Vec.with_capacity<u64>(n)
+    for i in 0u64..n {
+        keys.push(col_build_key(items[i], c))
+        order.push(i)
+        cur_at.push(i)
+        where_is.push(i)
+    }
+    order.sort_by { a, b => col_compare_keys(c, keys[a], keys[b]) }
+    for new_pos in 0u64..n {
+        let want_orig: u64 = order[new_pos]
+        let from_pos: u64 = where_is[want_orig]
+        if from_pos != new_pos {
+            let displaced_orig: u64 = cur_at[new_pos]
+            items.swap(new_pos, from_pos)
+            cur_at[new_pos] = want_orig
+            cur_at[from_pos] = displaced_orig
+            where_is[want_orig] = new_pos
+            where_is[displaced_orig] = from_pos
+        }
+    }
+}

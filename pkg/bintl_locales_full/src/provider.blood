@@ -1,0 +1,1567 @@
+namespace bintl_locales_full
+
+/// Returns the number of supported non-root CLDR locales in `LocaleDataProvider.Full`.
+pub fn supported_locale_count() -> u64 {
+    EMBEDDED_LOCALE_COUNT
+}
+
+/// Returns the total compressed Zstd byte size of the embedded CLDR data streams
+/// (Stream 1 core formatting + Stream 2 scoped `DisplayNames`).
+pub fn compressed_data_bytes() -> u64 {
+    CORE_COMPRESSED_LEN + DISP_COMPRESSED_LEN
+}
+
+/// Read-through decompression and merged-locale cache for `LocaleDataProvider.Full`.
+priv struct FullCache {
+    core_chunks: Map<u8, Vec<u8>>
+    disp_chunks: Map<u8, Vec<u8>>
+    core_locales: Map<u16, DecodedCore>
+    disp_locales: Map<u16, DecodedDisplay>
+}
+
+/// Backing pack index + lazy read-through cache for `LocaleDataProvider.FromPack`.
+priv struct PackCache {
+    pack: ParsedPack
+    core_chunks: Map<u8, Vec<u8>>
+    disp_chunks: Map<u8, Vec<u8>>
+    core_locales: Map<u16, DecodedCore>
+    disp_locales: Map<u16, DecodedDisplay>
+}
+
+priv fn new_full_cache() -> FullCache {
+    FullCache {
+        core_chunks: Map.new()
+        disp_chunks: Map.new()
+        core_locales: Map.new()
+        disp_locales: Map.new()
+    }
+}
+
+priv fn new_pack_cache(move pack_bytes: Vec<u8>) -> PackCache {
+    PackCache {
+        pack: parse_binary_pack(move pack_bytes)
+        core_chunks: Map.new()
+        disp_chunks: Map.new()
+        core_locales: Map.new()
+        disp_locales: Map.new()
+    }
+}
+
+priv fn init_full_cache() -> Shared<Mutex<FullCache>> {
+    Shared.new_mutex(new_full_cache())
+}
+
+priv fn init_pack_cache(pack_bytes: Vec<u8>) -> Shared<Mutex<PackCache>> {
+    Shared.new_mutex(new_pack_cache(pack_bytes.clone()))
+}
+
+priv fn normalize_lang_alias(lang: str) -> str {
+    match lang {
+        "no" => "nb"
+        "iw" => "he"
+        "in" => "id"
+        "ji" => "yi"
+        _ => lang.clone()
+    }
+}
+
+priv fn strip_last_subtag(tag: str) -> Option<str> {
+    let last_dash: Option<u64> = .None
+    for i in 0u64..tag.len() {
+        if tag.byte(i) == '-' {
+            last_dash = .Some(i)
+        }
+    }
+    let .Some(pos) = last_dash else { return .None }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(pos)
+    for i in 0u64..pos {
+        out.push_byte(tag.byte(i))
+    }
+    (try out.to_str()).ok()
+}
+
+priv fn find_embedded_tag(tag: str) -> Option<u16> {
+    if binary_search_str(EMBEDDED_TAGS, tag) is .Some(idx) {
+        .Some(idx.to_u16())
+    } else {
+        .None
+    }
+}
+
+priv fn resolve_embedded_idx(lang: str, territory: str) -> u16 {
+    let norm_lang: str = normalize_lang_alias(lang)
+    if !territory.is_empty() {
+        if full_likely_script(norm_lang, territory) is .Some(sc) {
+            let full3: str = "${norm_lang}-${sc}-${territory}"
+            if find_embedded_tag(full3) is .Some(idx) { return idx }
+        }
+        let pair: str = "${norm_lang}-${territory}"
+        if find_embedded_tag(pair) is .Some(idx) { return idx }
+        if full_parent_override(pair) is .Some(par) {
+            if find_embedded_tag(par) is .Some(idx) { return idx }
+        }
+        if full_likely_script(norm_lang, territory) is .Some(sc) {
+            let ls: str = "${norm_lang}-${sc}"
+            if find_embedded_tag(ls) is .Some(idx) { return idx }
+        }
+    }
+    if find_embedded_tag(norm_lang) is .Some(idx) { return idx }
+    let cur: str = norm_lang
+    for _ in 0u64..4u64 {
+        if full_parent_override(cur) is .Some(par) {
+            if find_embedded_tag(par) is .Some(idx) { return idx }
+            cur = par
+            continue
+        }
+        let .Some(parent) = strip_last_subtag(cur) else { break }
+        if find_embedded_tag(parent) is .Some(idx) { return idx }
+        cur = parent
+    }
+    find_embedded_tag("root") ?? 0u16
+}
+
+priv fn resolve_pack_idx(locales: [PackLocaleEntry], lang: str, territory: str) -> Option<u16> {
+    if locales.is_empty() { return .None }
+    let norm_lang: str = normalize_lang_alias(lang)
+    if !territory.is_empty() {
+        if full_likely_script(norm_lang, territory) is .Some(sc) {
+            let full3: str = "${norm_lang}-${sc}-${territory}"
+            if binary_search_pack_tag(locales, full3) is .Some(idx) { return .Some(idx) }
+        }
+        let pair: str = "${norm_lang}-${territory}"
+        if binary_search_pack_tag(locales, pair) is .Some(idx) { return .Some(idx) }
+        if full_parent_override(pair) is .Some(par) {
+            if binary_search_pack_tag(locales, par) is .Some(idx) { return .Some(idx) }
+        }
+        if full_likely_script(norm_lang, territory) is .Some(sc) {
+            let ls: str = "${norm_lang}-${sc}"
+            if binary_search_pack_tag(locales, ls) is .Some(idx) { return .Some(idx) }
+        }
+    }
+    if binary_search_pack_tag(locales, norm_lang) is .Some(idx) { return .Some(idx) }
+    let cur: str = norm_lang
+    for _ in 0u64..4u64 {
+        if full_parent_override(cur) is .Some(par) {
+            if binary_search_pack_tag(locales, par) is .Some(idx) { return .Some(idx) }
+            cur = par
+            continue
+        }
+        let .Some(parent) = strip_last_subtag(cur) else { break }
+        if binary_search_pack_tag(locales, parent) is .Some(idx) { return .Some(idx) }
+        cur = parent
+    }
+    binary_search_pack_tag(locales, "root")
+}
+
+priv fn collect_embedded_chain(idx: u16) -> Vec<u16> {
+    let rev: Vec<u16> = []
+    let cur: u16 = idx
+    for _ in 0u64..6u64 {
+        if cur == 0xffffu16 || cur.to_u64() >= EMBEDDED_TABLE_LEN { break }
+        rev.push(cur)
+        cur = EMBEDDED_PARENTS[cur.to_u64()]
+    }
+    rev.reverse()
+    rev
+}
+
+priv fn copy_slice_to_vec(buf: [u8], start: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(end - start)
+    out.push_bytes(buf[start..end])
+    out
+}
+
+/// Ensures `core_locales[idx]` is decoded in `FullCache` WITHOUT holding the mutex during Zstd decompression or TLV parsing.
+priv fn full_ensure_core(cache: Shared<Mutex<FullCache>>, idx: u16) {
+    let already: bool = Shared.with_mutex(cache) { mut st: FullCache =>
+        st.core_locales.contains(idx)
+    }
+    if already { return }
+
+    let chain: Vec<u16> = collect_embedded_chain(idx)
+    let needed_cids: Vec<u8> = []
+    for anc in chain {
+        let cid: u8 = EMBEDDED_CORE_CHUNK[anc.to_u64()]
+        if cid != 0xffu8 && !needed_cids.contains(cid) {
+            needed_cids.push(cid)
+        }
+    }
+
+    // Determine which chunks are missing under a brief lock.
+    let missing_cids: Vec<u8> = Shared.with_mutex(cache) { mut st: FullCache =>
+        let miss: Vec<u8> = []
+        for cid in needed_cids {
+            if !st.core_chunks.contains(cid) {
+                miss.push(cid)
+            }
+        }
+        miss
+    }
+
+    // Decompress missing chunks OUTSIDE the mutex!
+    let decoded_chunks: Vec<(u8, Vec<u8>)> = []
+    for cid in missing_cids {
+        let c_idx: u64 = cid.to_u64()
+        if c_idx < CORE_CHUNK_COUNT {
+            let s: u64 = CORE_CHUNK_OFFSETS[c_idx].to_u64()
+            let e: u64 = CORE_CHUNK_OFFSETS[c_idx + 1u64].to_u64()
+            let rlen: u64 = CORE_CHUNK_RAW_LEN[c_idx].to_u64()
+            if decompress_zstd_chunk(CORE_CHUNKS_BLOB[s..e], rlen) is .Some(raw) {
+                decoded_chunks.push((cid, move raw))
+            }
+        }
+    }
+
+    // Store newly decompressed chunks & extract each ancestor's TLV slice under a brief lock.
+    let tlv_slices: Vec<Vec<u8>> = Shared.with_mutex(cache) { mut st: FullCache =>
+        for item in move decoded_chunks {
+            if !st.core_chunks.contains(item.0) {
+                st.core_chunks.insert(item.0, move item.1)
+            }
+        }
+        let slices: Vec<Vec<u8>> = []
+        for anc in chain {
+            let cid: u8 = EMBEDDED_CORE_CHUNK[anc.to_u64()]
+            let slot: u8 = EMBEDDED_CORE_SLOT[anc.to_u64()]
+            if cid != 0xffu8 {
+                if st.core_chunks.get_view(cid) is .Some(chunk_v) {
+                    let raw: [u8] = chunk_v.view_of()
+                    if chunk_record_range(raw, slot) is .Some((rs, re)) {
+                        slices.push(copy_slice_to_vec(raw, rs, re))
+                    }
+                }
+            }
+        }
+        slices
+    }
+
+    // Merge parent-chain TLV deltas OUTSIDE the mutex.
+    let merged: DecodedCore = empty_decoded_core()
+    for rec in tlv_slices {
+        let raw: [u8] = rec.view_of()
+        apply_core_tlv(mut merged, raw, 0u64, raw.len())
+    }
+
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if !st.core_locales.contains(idx) {
+            st.core_locales.insert(idx, move merged)
+        }
+    }
+}
+
+/// Ensures `disp_locales[idx]` (Stream 2) is decoded in `FullCache` WITHOUT holding the mutex during decompression.
+priv fn full_ensure_disp(cache: Shared<Mutex<FullCache>>, idx: u16) {
+    let already: bool = Shared.with_mutex(cache) { mut st: FullCache =>
+        st.disp_locales.contains(idx)
+    }
+    if already { return }
+
+    let chain: Vec<u16> = collect_embedded_chain(idx)
+    let needed_cids: Vec<u8> = []
+    for anc in chain {
+        let cid: u8 = EMBEDDED_DISP_CHUNK[anc.to_u64()]
+        if cid != 0xffu8 && !needed_cids.contains(cid) {
+            needed_cids.push(cid)
+        }
+    }
+
+    let missing_cids: Vec<u8> = Shared.with_mutex(cache) { mut st: FullCache =>
+        let miss: Vec<u8> = []
+        for cid in needed_cids {
+            if !st.disp_chunks.contains(cid) {
+                miss.push(cid)
+            }
+        }
+        miss
+    }
+
+    let decoded_chunks: Vec<(u8, Vec<u8>)> = []
+    for cid in missing_cids {
+        let c_idx: u64 = cid.to_u64()
+        if c_idx < DISP_CHUNK_COUNT {
+            let s: u64 = DISP_CHUNK_OFFSETS[c_idx].to_u64()
+            let e: u64 = DISP_CHUNK_OFFSETS[c_idx + 1u64].to_u64()
+            let rlen: u64 = DISP_CHUNK_RAW_LEN[c_idx].to_u64()
+            if decompress_zstd_chunk(DISP_CHUNKS_BLOB[s..e], rlen) is .Some(raw) {
+                decoded_chunks.push((cid, move raw))
+            }
+        }
+    }
+
+    let tlv_slices: Vec<Vec<u8>> = Shared.with_mutex(cache) { mut st: FullCache =>
+        for item in move decoded_chunks {
+            if !st.disp_chunks.contains(item.0) {
+                st.disp_chunks.insert(item.0, move item.1)
+            }
+        }
+        let slices: Vec<Vec<u8>> = []
+        for anc in chain {
+            let cid: u8 = EMBEDDED_DISP_CHUNK[anc.to_u64()]
+            let slot: u8 = EMBEDDED_DISP_SLOT[anc.to_u64()]
+            if cid != 0xffu8 {
+                if st.disp_chunks.get_view(cid) is .Some(chunk_v) {
+                    let raw: [u8] = chunk_v.view_of()
+                    if chunk_record_range(raw, slot) is .Some((rs, re)) {
+                        slices.push(copy_slice_to_vec(raw, rs, re))
+                    }
+                }
+            }
+        }
+        slices
+    }
+
+    let merged: DecodedDisplay = empty_decoded_display()
+    for rec in tlv_slices {
+        let raw: [u8] = rec.view_of()
+        apply_display_tlv(mut merged, raw, 0u64, raw.len())
+    }
+
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if !st.disp_locales.contains(idx) {
+            st.disp_locales.insert(idx, move merged)
+        }
+    }
+}
+
+/// Ensures `core_locales[idx]` is decoded in `PackCache` (`FromPack`) without holding mutex during decompression.
+priv fn pack_ensure_core(cache: Shared<Mutex<PackCache>>, lang: str, territory: str) -> Option<u16> {
+    let (idx_opt, already): (Option<u16>, bool) = Shared.with_mutex(cache) { mut st: PackCache =>
+        if !st.pack.valid { return (.None, false) }
+        let hit: Option<u16> = resolve_pack_idx(st.pack.locales.view_of(), lang, territory)
+        match hit {
+            .Some(idx) => (.Some(idx), st.core_locales.contains(idx))
+            .None => (.None, false)
+        }
+    }
+    let .Some(idx) = idx_opt else { return .None }
+    if already { return .Some(idx) }
+
+    // Collect parent chain and any missing compressed chunk bytes under brief lock.
+    let (chain_slots, missing_comp): (Vec<(u8, u8)>, Vec<(u8, Vec<u8>, u64)>) = Shared.with_mutex(cache) { mut st: PackCache =>
+        let rev: Vec<u16> = []
+        let cur: u16 = idx
+        let n_loc: u64 = st.pack.locales.len()
+        for _ in 0u64..6u64 {
+            if cur == 0xffffu16 || cur.to_u64() >= n_loc { break }
+            rev.push(cur)
+            cur = st.pack.locales[cur.to_u64()].parent_idx
+        }
+        rev.reverse()
+        let slots: Vec<(u8, u8)> = []
+        let seen_cids: Vec<u8> = []
+        let miss: Vec<(u8, Vec<u8>, u64)> = []
+        let pack_raw: [u8] = st.pack.bytes.view_of()
+        for anc in rev {
+            let cid: u8 = st.pack.locales[anc.to_u64()].core_chunk
+            let slot: u8 = st.pack.locales[anc.to_u64()].core_slot
+            slots.push((cid, slot))
+            if cid != 0xffu8 && !seen_cids.contains(cid) {
+                seen_cids.push(cid)
+                if !st.core_chunks.contains(cid) && cid.to_u64() < st.pack.core_chunks.len() {
+                    let sp: PackChunkSpan = st.pack.core_chunks[cid.to_u64()]
+                    let cbytes: Vec<u8> = copy_slice_to_vec(pack_raw, sp.offset, sp.offset + sp.comp_len)
+                    miss.push((cid, move cbytes, sp.raw_len))
+                }
+            }
+        }
+        (slots, miss)
+    }
+
+    // Decompress OUTSIDE the mutex!
+    let decoded_chunks: Vec<(u8, Vec<u8>)> = []
+    for item in move missing_comp {
+        if decompress_zstd_chunk(item.1.view_of(), item.2) is .Some(raw) {
+            decoded_chunks.push((item.0, move raw))
+        }
+    }
+
+    let tlv_slices: Vec<Vec<u8>> = Shared.with_mutex(cache) { mut st: PackCache =>
+        for item in move decoded_chunks {
+            if !st.core_chunks.contains(item.0) {
+                st.core_chunks.insert(item.0, move item.1)
+            }
+        }
+        let slices: Vec<Vec<u8>> = []
+        for pair in chain_slots {
+            if pair.0 != 0xffu8 {
+                if st.core_chunks.get_view(pair.0) is .Some(chunk_v) {
+                    let raw: [u8] = chunk_v.view_of()
+                    if chunk_record_range(raw, pair.1) is .Some((rs, re)) {
+                        slices.push(copy_slice_to_vec(raw, rs, re))
+                    }
+                }
+            }
+        }
+        slices
+    }
+
+    let merged: DecodedCore = empty_decoded_core()
+    for rec in tlv_slices {
+        let raw: [u8] = rec.view_of()
+        apply_core_tlv(mut merged, raw, 0u64, raw.len())
+    }
+
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if !st.core_locales.contains(idx) {
+            st.core_locales.insert(idx, move merged)
+        }
+    }
+    .Some(idx)
+}
+
+/// Ensures `disp_locales[idx]` (Stream 2) is decoded in `PackCache` (`FromPack`) without holding mutex during decompression.
+priv fn pack_ensure_disp(cache: Shared<Mutex<PackCache>>, lang: str) -> Option<u16> {
+    let (idx_opt, already): (Option<u16>, bool) = Shared.with_mutex(cache) { mut st: PackCache =>
+        if !st.pack.valid { return (.None, false) }
+        let hit: Option<u16> = resolve_pack_idx(st.pack.locales.view_of(), lang, "")
+        match hit {
+            .Some(idx) => (.Some(idx), st.disp_locales.contains(idx))
+            .None => (.None, false)
+        }
+    }
+    let .Some(idx) = idx_opt else { return .None }
+    if already { return .Some(idx) }
+
+    let (chain_slots, missing_comp): (Vec<(u8, u8)>, Vec<(u8, Vec<u8>, u64)>) = Shared.with_mutex(cache) { mut st: PackCache =>
+        let rev: Vec<u16> = []
+        let cur: u16 = idx
+        let n_loc: u64 = st.pack.locales.len()
+        for _ in 0u64..6u64 {
+            if cur == 0xffffu16 || cur.to_u64() >= n_loc { break }
+            rev.push(cur)
+            cur = st.pack.locales[cur.to_u64()].parent_idx
+        }
+        rev.reverse()
+        let slots: Vec<(u8, u8)> = []
+        let seen_cids: Vec<u8> = []
+        let miss: Vec<(u8, Vec<u8>, u64)> = []
+        let pack_raw: [u8] = st.pack.bytes.view_of()
+        for anc in rev {
+            let cid: u8 = st.pack.locales[anc.to_u64()].disp_chunk
+            let slot: u8 = st.pack.locales[anc.to_u64()].disp_slot
+            slots.push((cid, slot))
+            if cid != 0xffu8 && !seen_cids.contains(cid) {
+                seen_cids.push(cid)
+                if !st.disp_chunks.contains(cid) && cid.to_u64() < st.pack.disp_chunks.len() {
+                    let sp: PackChunkSpan = st.pack.disp_chunks[cid.to_u64()]
+                    let cbytes: Vec<u8> = copy_slice_to_vec(pack_raw, sp.offset, sp.offset + sp.comp_len)
+                    miss.push((cid, move cbytes, sp.raw_len))
+                }
+            }
+        }
+        (slots, miss)
+    }
+
+    let decoded_chunks: Vec<(u8, Vec<u8>)> = []
+    for item in move missing_comp {
+        if decompress_zstd_chunk(item.1.view_of(), item.2) is .Some(raw) {
+            decoded_chunks.push((item.0, move raw))
+        }
+    }
+
+    let tlv_slices: Vec<Vec<u8>> = Shared.with_mutex(cache) { mut st: PackCache =>
+        for item in move decoded_chunks {
+            if !st.disp_chunks.contains(item.0) {
+                st.disp_chunks.insert(item.0, move item.1)
+            }
+        }
+        let slices: Vec<Vec<u8>> = []
+        for pair in chain_slots {
+            if pair.0 != 0xffu8 {
+                if st.disp_chunks.get_view(pair.0) is .Some(chunk_v) {
+                    let raw: [u8] = chunk_v.view_of()
+                    if chunk_record_range(raw, pair.1) is .Some((rs, re)) {
+                        slices.push(copy_slice_to_vec(raw, rs, re))
+                    }
+                }
+            }
+        }
+        slices
+    }
+
+    let merged: DecodedDisplay = empty_decoded_display()
+    for rec in tlv_slices {
+        let raw: [u8] = rec.view_of()
+        apply_display_tlv(mut merged, raw, 0u64, raw.len())
+    }
+
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if !st.disp_locales.contains(idx) {
+            st.disp_locales.insert(idx, move merged)
+        }
+    }
+    .Some(idx)
+}
+
+// ---------------------------------------------------------------------------
+// Shared Read Queries on `DecodedCore` & `DecodedDisplay` (Zero Whole-Struct Clones)
+// ---------------------------------------------------------------------------
+
+priv fn query_currency_symbol(loc: view DecodedCore, code: str, narrow: bool) -> str {
+    if loc.currency_symbols.get_view(code) is .Some(pair) {
+        if narrow { pair.1.clone() } else { pair.0.clone() }
+    } else {
+        code.clone()
+    }
+}
+
+priv fn query_currency_name(loc: view DecodedCore, code: str, plural: u8) -> Option<str> {
+    if loc.currency_names.get_view(code) is .Some(ps) {
+        .Some(pick_plural_string(ps.to_owned(), plural))
+    } else {
+        .None
+    }
+}
+
+priv fn query_compact_rule(loc: view DecodedCore, long_form: bool, mag: u8, plural: u8) -> bintl.CompactRule {
+    if mag < 3u8 {
+        return bintl.CompactRule { divisor_exp: 0u8, pattern: "{n}" }
+    }
+    let m: u8 = if mag > 12u8 { 12u8 } else { mag }
+    let key: u8 = (if long_form { 128u8 } else { 0u8 }) | m
+    if loc.compact_rules.get_view(key) is .Some(entry) {
+        let owned: (u8, PluralStrings) = entry.to_owned()
+        bintl.CompactRule {
+            divisor_exp: owned.0
+            pattern: pick_plural_string(owned.1, plural)
+        }
+    } else {
+        bintl.CompactRule { divisor_exp: 0u8, pattern: "{n}" }
+    }
+}
+
+priv fn query_unit_pattern(loc: view DecodedCore, unit: str, width: u8, plural: u8) -> Option<str> {
+    let .Some(u_id) = unit_name_to_id(unit) else { return .None }
+    let w: u8 = if width <= 2u8 { width } else { 0u8 }
+    let k0: u32 = (u_id.to_u32() << 2u32) | w.to_u32()
+    if loc.unit_patterns.get_view(k0) is .Some(ps) {
+        return .Some(pick_plural_string(ps.to_owned(), plural))
+    }
+    if w == 2u8 {
+        let k_sh: u32 = (u_id.to_u32() << 2u32) | 0u32
+        if loc.unit_patterns.get_view(k_sh) is .Some(ps) {
+            return .Some(pick_plural_string(ps.to_owned(), plural))
+        }
+    }
+    let k_lg: u32 = (u_id.to_u32() << 2u32) | 1u32
+    if loc.unit_patterns.get_view(k_lg) is .Some(ps) {
+        return .Some(pick_plural_string(ps.to_owned(), plural))
+    }
+    .None
+}
+
+priv fn query_month_at(loc: view DecodedCore, mode: u8, m_idx: u64) -> Option<str> {
+    if loc.months.get_view(mode) is .Some(arr) {
+        if m_idx < arr.len() {
+            let v: str = arr[m_idx].clone()
+            if !v.is_empty() { return .Some(v) }
+        }
+    }
+    .None
+}
+
+priv fn query_month_name(loc: view DecodedCore, month: u8, width: u8, standalone: bool) -> str {
+    let m_idx: u64 = if month >= 1u8 && month <= 12u8 { (month - 1u8).to_u64() } else { 0u64 }
+    let w: u8 = if width <= 2u8 { width } else { 1u8 }
+    let sa: u8 = if standalone { 4u8 } else { 0u8 }
+    if query_month_at(loc, sa | w, m_idx) is .Some(v) { return v }
+    if w == 2u8 {
+        if query_month_at(loc, sa, m_idx) is .Some(v) { return v }
+    }
+    if standalone {
+        if query_month_at(loc, w, m_idx) is .Some(v) { return v }
+        if w == 2u8 {
+            if query_month_at(loc, 0u8, m_idx) is .Some(v) { return v }
+        }
+    }
+    if query_month_at(loc, 1u8, m_idx) is .Some(v) { return v }
+    bintl.month_name("en", w, month, standalone)
+}
+
+priv fn query_weekday_at(loc: view DecodedCore, mode: u8, wd_idx: u64) -> Option<str> {
+    if loc.weekdays.get_view(mode) is .Some(arr) {
+        if wd_idx < arr.len() {
+            let v: str = arr[wd_idx].clone()
+            if !v.is_empty() { return .Some(v) }
+        }
+    }
+    .None
+}
+
+priv fn query_weekday_name(loc: view DecodedCore, weekday: u8, width: u8, standalone: bool) -> str {
+    let wd_idx: u64 = if weekday <= 6u8 { weekday.to_u64() } else { 0u64 }
+    let w: u8 = if width <= 2u8 { width } else { 1u8 }
+    let sa: u8 = if standalone { 4u8 } else { 0u8 }
+    if query_weekday_at(loc, sa | w, wd_idx) is .Some(v) { return v }
+    if w == 2u8 {
+        if query_weekday_at(loc, sa, wd_idx) is .Some(v) { return v }
+    }
+    if standalone {
+        if query_weekday_at(loc, w, wd_idx) is .Some(v) { return v }
+        if w == 2u8 {
+            if query_weekday_at(loc, 0u8, wd_idx) is .Some(v) { return v }
+        }
+    }
+    if query_weekday_at(loc, 1u8, wd_idx) is .Some(v) { return v }
+    bintl.weekday_name("en", w, weekday)
+}
+
+priv fn query_day_period(loc: view DecodedCore, pm: bool, width: u8) -> str {
+    let pm_i: u64 = if pm { 1u64 } else { 0u64 }
+    let w_i: u64 = if width <= 2u8 { width.to_u64() } else { 0u64 }
+    let slot: u64 = w_i * 2u64 + pm_i
+    if slot < loc.day_periods.len() {
+        let v: str = loc.day_periods[slot].clone()
+        if !v.is_empty() { return v }
+    }
+    if pm_i < loc.day_periods.len() {
+        let v: str = loc.day_periods[pm_i].clone()
+        if !v.is_empty() { return v }
+    }
+    if pm { "PM" } else { "AM" }
+}
+
+priv fn query_date_pattern(loc: view DecodedCore, length: u8, fields_id: u8) -> str {
+    let ln: u8 = if length <= 2u8 { length } else { 1u8 }
+    let key: u8 = (ln << 4u8) | fields_id
+    if loc.date_patterns.get_view(key) is .Some(p) {
+        return p.to_owned()
+    }
+    match fields_id {
+        0u8 => "{d}"
+        1u8 => if ln == 0u8 { "{M}/{d}" } else if ln == 1u8 { "{MMM} {d}" } else { "{MMMM} {d}" }
+        2u8 => if ln == 0u8 { "{M}/{d}/{yy}" } else if ln == 1u8 { "{MMM} {d}, {y}" } else { "{MMMM} {d}, {y}" }
+        3u8 => if ln == 2u8 { "{d} {EEEE}" } else { "{d} {EEE}" }
+        4u8 => if ln == 0u8 { "{EEE}, {M}/{d}" } else if ln == 1u8 { "{EEE}, {MMM} {d}" } else { "{EEEE}, {MMMM} {d}" }
+        5u8 => if ln == 0u8 { "{EEE}, {M}/{d}/{yy}" } else if ln == 1u8 { "{EEE}, {MMM} {d}, {y}" } else { "{EEEE}, {MMMM} {d}, {y}" }
+        6u8 => if ln == 2u8 { "{EEEE}" } else { "{EEE}" }
+        7u8 => if ln == 0u8 { "{M}" } else if ln == 1u8 { "{MMM}" } else { "{MMMM}" }
+        8u8 => if ln == 0u8 { "{M}/{y}" } else if ln == 1u8 { "{MMM} {y}" } else { "{MMMM} {y}" }
+        _ => "{y}"
+    }
+}
+
+priv fn query_time_pattern(loc: view DecodedCore, precision: u8, hour_cycle: u8) -> str {
+    let hc_idx: u8 = if hour_cycle == 11u8 { 0u8 } else if hour_cycle == 12u8 { 1u8 } else { 2u8 }
+    let prec: u8 = if precision <= 2u8 { precision } else { 1u8 }
+    let key: u8 = (hc_idx << 2u8) | prec
+    if loc.time_patterns.get_view(key) is .Some(p) {
+        return p.to_owned()
+    }
+    bintl.time_pattern("en", hour_cycle, prec)
+}
+
+priv fn query_datetime_glue(loc: view DecodedCore, length: u8) -> str {
+    let i: u64 = if length <= 2u8 { length.to_u64() } else { 1u64 }
+    if i < loc.glues.len() {
+        loc.glues[i].clone()
+    } else {
+        "{d}, {t}"
+    }
+}
+
+priv fn query_relative_pattern(loc: view DecodedCore, unit: u8, width: u8, future: bool, plural: u8) -> str {
+    let u: u8 = if unit <= 7u8 { unit } else { 3u8 }
+    let w: u8 = if width <= 2u8 { width } else { 0u8 }
+    let f: u8 = if future { 1u8 } else { 0u8 }
+    let k0: u8 = (u << 4u8) | (w << 1u8) | f
+    if loc.relative_patterns.get_view(k0) is .Some(ps) {
+        return pick_plural_string(ps.to_owned(), plural)
+    }
+    if w == 2u8 {
+        let k1: u8 = (u << 4u8) | (1u8 << 1u8) | f
+        if loc.relative_patterns.get_view(k1) is .Some(ps) {
+            return pick_plural_string(ps.to_owned(), plural)
+        }
+    }
+    if w >= 1u8 {
+        let k2: u8 = (u << 4u8) | f
+        if loc.relative_patterns.get_view(k2) is .Some(ps) {
+            return pick_plural_string(ps.to_owned(), plural)
+        }
+    }
+    bintl.relative_pattern("en", u, w, future, plural)
+}
+
+priv fn query_relative_auto(loc: view DecodedCore, unit: u8, width: u8, value: i64) -> Option<str> {
+    if value < -2i64 || value > 2i64 || unit > 7u8 { return .None }
+    let w: u8 = if width <= 2u8 { width } else { 0u8 }
+    let off_u8: u8 = (value + 2i64).to_u8()
+    let k0: u16 = (((unit << 2u8) | w).to_u16() << 3u16) | off_u8.to_u16()
+    if loc.relative_auto.get_view(k0) is .Some(s) {
+        return .Some(s.to_owned())
+    }
+    if w == 2u8 {
+        let k1: u16 = (((unit << 2u8) | 1u8).to_u16() << 3u16) | off_u8.to_u16()
+        if loc.relative_auto.get_view(k1) is .Some(s) {
+            return .Some(s.to_owned())
+        }
+    }
+    if w >= 1u8 {
+        let k2: u16 = ((unit << 2u8).to_u16() << 3u16) | off_u8.to_u16()
+        if loc.relative_auto.get_view(k2) is .Some(s) {
+            return .Some(s.to_owned())
+        }
+    }
+    .None
+}
+
+priv fn query_list_pattern(loc: view DecodedCore, kind: u8, width: u8) -> bintl.ListPattern {
+    let k: u8 = if kind <= 2u8 { kind } else { 0u8 }
+    let w: u8 = if width <= 2u8 { width } else { 0u8 }
+    let k0: u8 = (k << 2u8) | w
+    if loc.list_patterns.get_view(k0) is .Some(lp) {
+        return lp.to_owned()
+    }
+    if w == 2u8 {
+        let k1: u8 = (k << 2u8) | 1u8
+        if loc.list_patterns.get_view(k1) is .Some(lp) {
+            return lp.to_owned()
+        }
+    }
+    if w >= 1u8 {
+        let k2: u8 = k << 2u8
+        if loc.list_patterns.get_view(k2) is .Some(lp) {
+            return lp.to_owned()
+        }
+    }
+    bintl.list_pattern("en", "", k, w)
+}
+
+priv fn query_display_entry(disp: view DecodedDisplay, kind: u8, code_id: u16, width: u8) -> Option<str> {
+    let dkey: u32 = (kind.to_u32() << 16u32) | code_id.to_u32()
+    if disp.entries.get_view(dkey) is .Some(e) {
+        .Some(pick_display_entry(e.to_owned(), width))
+    } else {
+        .None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Extended Collation Tailoring (preserves Core IDs 0..=4 + adds pl, cs/sk, da/nb, es, tr, lt, fi)
+// ---------------------------------------------------------------------------
+
+priv fn full_collation_tailoring(lang: str, co: str) -> u8 {
+    let base: u8 = bintl.collation_tailoring(lang, co)
+    if base != 0u8 { return base }
+    match lang {
+        "bs" | "sr" => 1u8
+        "pl" => 5u8
+        "cs" | "sk" => 6u8
+        "da" | "nb" | "nn" | "no" => 7u8
+        "es" => 8u8
+        "tr" | "az" => 9u8
+        "lt" => 10u8
+        "fi" => 4u8
+        _ => 0u8
+    }
+}
+
+priv fn full_collation_weight(cp: u32, tailoring: u8) -> bintl.CollationWeight {
+    if tailoring <= 4u8 {
+        return bintl.collation_weight(cp, tailoring)
+    }
+    if tailoring == 5u8 {
+        // Polish: a < ą, c < ć, e < ę, l < ł, n < ń, o < ó, s < ś, z < ź < ż
+        let ov: Option<bintl.CollationWeight> = match cp {
+            0x0105u32 => .Some(bintl.CollationWeight { primary: 1005u32, secondary: 0u16, tertiary: 0u8 })
+            0x0104u32 => .Some(bintl.CollationWeight { primary: 1005u32, secondary: 0u16, tertiary: 2u8 })
+            0x0107u32 => .Some(bintl.CollationWeight { primary: 1025u32, secondary: 0u16, tertiary: 0u8 })
+            0x0106u32 => .Some(bintl.CollationWeight { primary: 1025u32, secondary: 0u16, tertiary: 2u8 })
+            0x0119u32 => .Some(bintl.CollationWeight { primary: 1045u32, secondary: 0u16, tertiary: 0u8 })
+            0x0118u32 => .Some(bintl.CollationWeight { primary: 1045u32, secondary: 0u16, tertiary: 2u8 })
+            0x0142u32 => .Some(bintl.CollationWeight { primary: 1115u32, secondary: 0u16, tertiary: 0u8 })
+            0x0141u32 => .Some(bintl.CollationWeight { primary: 1115u32, secondary: 0u16, tertiary: 2u8 })
+            0x0144u32 => .Some(bintl.CollationWeight { primary: 1135u32, secondary: 0u16, tertiary: 0u8 })
+            0x0143u32 => .Some(bintl.CollationWeight { primary: 1135u32, secondary: 0u16, tertiary: 2u8 })
+            0x00f3u32 => .Some(bintl.CollationWeight { primary: 1145u32, secondary: 0u16, tertiary: 0u8 })
+            0x00d3u32 => .Some(bintl.CollationWeight { primary: 1145u32, secondary: 0u16, tertiary: 2u8 })
+            0x015bu32 => .Some(bintl.CollationWeight { primary: 1185u32, secondary: 0u16, tertiary: 0u8 })
+            0x015au32 => .Some(bintl.CollationWeight { primary: 1185u32, secondary: 0u16, tertiary: 2u8 })
+            0x017au32 => .Some(bintl.CollationWeight { primary: 1254u32, secondary: 0u16, tertiary: 0u8 })
+            0x0179u32 => .Some(bintl.CollationWeight { primary: 1254u32, secondary: 0u16, tertiary: 2u8 })
+            0x017cu32 => .Some(bintl.CollationWeight { primary: 1256u32, secondary: 0u16, tertiary: 0u8 })
+            0x017bu32 => .Some(bintl.CollationWeight { primary: 1256u32, secondary: 0u16, tertiary: 2u8 })
+            _ => .None
+        }
+        if ov is .Some(w) { return w }
+    }
+    if tailoring == 6u8 {
+        // Czech / Slovak: c < č, r < ř, s < š, z < ž
+        let ov: Option<bintl.CollationWeight> = match cp {
+            0x010du32 => .Some(bintl.CollationWeight { primary: 1025u32, secondary: 0u16, tertiary: 0u8 })
+            0x010cu32 => .Some(bintl.CollationWeight { primary: 1025u32, secondary: 0u16, tertiary: 2u8 })
+            0x0159u32 => .Some(bintl.CollationWeight { primary: 1175u32, secondary: 0u16, tertiary: 0u8 })
+            0x0158u32 => .Some(bintl.CollationWeight { primary: 1175u32, secondary: 0u16, tertiary: 2u8 })
+            0x0161u32 => .Some(bintl.CollationWeight { primary: 1185u32, secondary: 0u16, tertiary: 0u8 })
+            0x0160u32 => .Some(bintl.CollationWeight { primary: 1185u32, secondary: 0u16, tertiary: 2u8 })
+            0x017eu32 => .Some(bintl.CollationWeight { primary: 1255u32, secondary: 0u16, tertiary: 0u8 })
+            0x017du32 => .Some(bintl.CollationWeight { primary: 1255u32, secondary: 0u16, tertiary: 2u8 })
+            _ => .None
+        }
+        if ov is .Some(w) { return w }
+    }
+    if tailoring == 7u8 {
+        // Danish / Norwegian: ... < z < æ < ø < å
+        let ov: Option<bintl.CollationWeight> = match cp {
+            0x00e6u32 => .Some(bintl.CollationWeight { primary: 1260u32, secondary: 0u16, tertiary: 0u8 })
+            0x00c6u32 => .Some(bintl.CollationWeight { primary: 1260u32, secondary: 0u16, tertiary: 2u8 })
+            0x00f8u32 => .Some(bintl.CollationWeight { primary: 1270u32, secondary: 0u16, tertiary: 0u8 })
+            0x00d8u32 => .Some(bintl.CollationWeight { primary: 1270u32, secondary: 0u16, tertiary: 2u8 })
+            0x00e5u32 => .Some(bintl.CollationWeight { primary: 1280u32, secondary: 0u16, tertiary: 0u8 })
+            0x00c5u32 => .Some(bintl.CollationWeight { primary: 1280u32, secondary: 0u16, tertiary: 2u8 })
+            _ => .None
+        }
+        if ov is .Some(w) { return w }
+    }
+    if tailoring == 8u8 {
+        // Spanish: n < ñ
+        let ov: Option<bintl.CollationWeight> = match cp {
+            0x00f1u32 => .Some(bintl.CollationWeight { primary: 1135u32, secondary: 0u16, tertiary: 0u8 })
+            0x00d1u32 => .Some(bintl.CollationWeight { primary: 1135u32, secondary: 0u16, tertiary: 2u8 })
+            _ => .None
+        }
+        if ov is .Some(w) { return w }
+    }
+    if tailoring == 9u8 {
+        // Turkish: c < ç, g < ğ, ı < i, o < ö, s < ş, u < ü
+        let ov: Option<bintl.CollationWeight> = match cp {
+            0x00e7u32 => .Some(bintl.CollationWeight { primary: 1025u32, secondary: 0u16, tertiary: 0u8 })
+            0x00c7u32 => .Some(bintl.CollationWeight { primary: 1025u32, secondary: 0u16, tertiary: 2u8 })
+            0x011fu32 => .Some(bintl.CollationWeight { primary: 1065u32, secondary: 0u16, tertiary: 0u8 })
+            0x011eu32 => .Some(bintl.CollationWeight { primary: 1065u32, secondary: 0u16, tertiary: 2u8 })
+            0x0131u32 => .Some(bintl.CollationWeight { primary: 1078u32, secondary: 0u16, tertiary: 0u8 })
+            0x0049u32 => .Some(bintl.CollationWeight { primary: 1078u32, secondary: 0u16, tertiary: 2u8 })
+            0x0069u32 => .Some(bintl.CollationWeight { primary: 1082u32, secondary: 0u16, tertiary: 0u8 })
+            0x0130u32 => .Some(bintl.CollationWeight { primary: 1082u32, secondary: 0u16, tertiary: 2u8 })
+            0x00f6u32 => .Some(bintl.CollationWeight { primary: 1145u32, secondary: 0u16, tertiary: 0u8 })
+            0x00d6u32 => .Some(bintl.CollationWeight { primary: 1145u32, secondary: 0u16, tertiary: 2u8 })
+            0x015fu32 => .Some(bintl.CollationWeight { primary: 1185u32, secondary: 0u16, tertiary: 0u8 })
+            0x015eu32 => .Some(bintl.CollationWeight { primary: 1185u32, secondary: 0u16, tertiary: 2u8 })
+            0x00fcu32 => .Some(bintl.CollationWeight { primary: 1205u32, secondary: 0u16, tertiary: 0u8 })
+            0x00dcu32 => .Some(bintl.CollationWeight { primary: 1205u32, secondary: 0u16, tertiary: 2u8 })
+            _ => .None
+        }
+        if ov is .Some(w) { return w }
+    }
+    if tailoring == 10u8 {
+        // Lithuanian: c < č, s < š, z < ž
+        let ov: Option<bintl.CollationWeight> = match cp {
+            0x010du32 => .Some(bintl.CollationWeight { primary: 1025u32, secondary: 0u16, tertiary: 0u8 })
+            0x010cu32 => .Some(bintl.CollationWeight { primary: 1025u32, secondary: 0u16, tertiary: 2u8 })
+            0x0161u32 => .Some(bintl.CollationWeight { primary: 1185u32, secondary: 0u16, tertiary: 0u8 })
+            0x0160u32 => .Some(bintl.CollationWeight { primary: 1185u32, secondary: 0u16, tertiary: 2u8 })
+            0x017eu32 => .Some(bintl.CollationWeight { primary: 1255u32, secondary: 0u16, tertiary: 0u8 })
+            0x017du32 => .Some(bintl.CollationWeight { primary: 1255u32, secondary: 0u16, tertiary: 2u8 })
+            _ => .None
+        }
+        if ov is .Some(w) { return w }
+    }
+    bintl.collation_weight(cp, 0u8)
+}
+
+// ---------------------------------------------------------------------------
+// `FullCache` Helper Operations (all `Shared.with_mutex` outside `layer` body)
+// ---------------------------------------------------------------------------
+
+priv fn full_number_symbols(cache: Shared<Mutex<FullCache>>, lang: str, territory: str) -> bintl.NumberSymbols {
+    let idx: u16 = resolve_embedded_idx(lang, territory)
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            loc.symbols.clone()
+        } else {
+            bintl.number_symbols(lang, territory)
+        }
+    }
+}
+
+priv fn full_currency_symbol(cache: Shared<Mutex<FullCache>>, lang: str, territory: str, code: str, narrow: bool) -> str {
+    let idx: u16 = resolve_embedded_idx(lang, territory)
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_currency_symbol(loc, code, narrow)
+        } else {
+            code.clone()
+        }
+    }
+}
+
+priv fn full_currency_name(cache: Shared<Mutex<FullCache>>, lang: str, code: str, plural: u8) -> Option<str> {
+    let idx: u16 = resolve_embedded_idx(lang, "")
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_currency_name(loc, code, plural)
+        } else {
+            .None
+        }
+    }
+}
+
+priv fn full_currency_accounting_pattern(cache: Shared<Mutex<FullCache>>, lang: str) -> Option<str> {
+    let idx: u16 = resolve_embedded_idx(lang, "")
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            loc.accounting_pattern.clone()
+        } else {
+            .None
+        }
+    }
+}
+
+priv fn full_compact_rule(cache: Shared<Mutex<FullCache>>, lang: str, territory: str, long_form: bool, mag: u8, plural: u8) -> bintl.CompactRule {
+    let idx: u16 = resolve_embedded_idx(lang, territory)
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_compact_rule(loc, long_form, mag, plural)
+        } else {
+            bintl.compact_rule(lang, territory, long_form, mag, plural)
+        }
+    }
+}
+
+priv fn full_unit_pattern(cache: Shared<Mutex<FullCache>>, lang: str, territory: str, unit: str, width: u8, plural: u8) -> Option<str> {
+    if unit_name_to_id(unit).is_none() { return .None }
+    let idx: u16 = resolve_embedded_idx(lang, territory)
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_unit_pattern(loc, unit, width, plural)
+        } else {
+            .None
+        }
+    }
+}
+
+priv fn full_month_name(cache: Shared<Mutex<FullCache>>, lang: str, month: u8, width: u8, standalone: bool) -> str {
+    let idx: u16 = resolve_embedded_idx(lang, "")
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_month_name(loc, month, width, standalone)
+        } else {
+            bintl.month_name(lang, width, month, standalone)
+        }
+    }
+}
+
+priv fn full_weekday_name(cache: Shared<Mutex<FullCache>>, lang: str, weekday: u8, width: u8, standalone: bool) -> str {
+    let idx: u16 = resolve_embedded_idx(lang, "")
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_weekday_name(loc, weekday, width, standalone)
+        } else {
+            bintl.weekday_name(lang, width, weekday)
+        }
+    }
+}
+
+priv fn full_day_period(cache: Shared<Mutex<FullCache>>, lang: str, pm: bool, width: u8) -> str {
+    let idx: u16 = resolve_embedded_idx(lang, "")
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_day_period(loc, pm, width)
+        } else {
+            bintl.day_period(lang, pm)
+        }
+    }
+}
+
+priv fn full_date_pattern(cache: Shared<Mutex<FullCache>>, lang: str, territory: str, length: u8, fields_id: u8) -> str {
+    let idx: u16 = resolve_embedded_idx(lang, territory)
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_date_pattern(loc, length, fields_id)
+        } else {
+            bintl.date_pattern(lang, territory, length, fields_id)
+        }
+    }
+}
+
+priv fn full_time_pattern(cache: Shared<Mutex<FullCache>>, lang: str, territory: str, precision: u8, hour_cycle: u8) -> str {
+    let idx: u16 = resolve_embedded_idx(lang, territory)
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_time_pattern(loc, precision, hour_cycle)
+        } else {
+            bintl.time_pattern(lang, hour_cycle, precision)
+        }
+    }
+}
+
+priv fn full_datetime_glue(cache: Shared<Mutex<FullCache>>, lang: str, length: u8) -> str {
+    let idx: u16 = resolve_embedded_idx(lang, "")
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_datetime_glue(loc, length)
+        } else {
+            bintl.datetime_glue(lang, length)
+        }
+    }
+}
+
+priv fn full_date_range_separator(cache: Shared<Mutex<FullCache>>, lang: str) -> str {
+    let idx: u16 = resolve_embedded_idx(lang, "")
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            loc.range_sep.clone()
+        } else {
+            bintl.date_range_separator(lang)
+        }
+    }
+}
+
+priv fn full_default_hour_cycle(cache: Shared<Mutex<FullCache>>, lang: str, territory: str) -> u8 {
+    let idx: u16 = resolve_embedded_idx(lang, territory)
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            loc.default_hour_cycle
+        } else {
+            bintl.default_hour_cycle(lang, territory)
+        }
+    }
+}
+
+priv fn full_relative_pattern(cache: Shared<Mutex<FullCache>>, lang: str, unit: u8, width: u8, future: bool, plural: u8) -> str {
+    let idx: u16 = resolve_embedded_idx(lang, "")
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_relative_pattern(loc, unit, width, future, plural)
+        } else {
+            bintl.relative_pattern(lang, unit, width, future, plural)
+        }
+    }
+}
+
+priv fn full_relative_auto(cache: Shared<Mutex<FullCache>>, lang: str, unit: u8, width: u8, value: i64) -> Option<str> {
+    if value < -2i64 || value > 2i64 { return .None }
+    let idx: u16 = resolve_embedded_idx(lang, "")
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_relative_auto(loc, unit, width, value)
+        } else {
+            .None
+        }
+    }
+}
+
+priv fn full_list_pattern(cache: Shared<Mutex<FullCache>>, lang: str, territory: str, kind: u8, width: u8) -> bintl.ListPattern {
+    let idx: u16 = resolve_embedded_idx(lang, territory)
+    full_ensure_core(cache, idx)
+    Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_list_pattern(loc, kind, width)
+        } else {
+            bintl.list_pattern(lang, territory, kind, width)
+        }
+    }
+}
+
+priv fn full_display_name(cache: Shared<Mutex<FullCache>>, lang: str, kind: u8, code: str, width: u8) -> Option<str> {
+    let .Some(cid) = display_code_to_id(kind, code) else { return .None }
+    let idx: u16 = resolve_embedded_idx(lang, "")
+    full_ensure_disp(cache, idx)
+    let hit: Option<str> = Shared.with_mutex(cache) { mut st: FullCache =>
+        if st.disp_locales.get_view(idx) is .Some(disp) {
+            query_display_entry(disp, kind, cid, width)
+        } else {
+            .None
+        }
+    }
+    if hit.is_some() { return hit }
+    if kind == bintl.DISPLAY_CURRENCY {
+        return full_currency_name(cache, lang, code, 1u8)
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// `PackCache` Helper Operations (`FromPack`, all `Shared.with_mutex` outside `layer`)
+// ---------------------------------------------------------------------------
+
+priv fn pack_number_symbols(cache: Shared<Mutex<PackCache>>, lang: str, territory: str) -> bintl.NumberSymbols {
+    let .Some(idx) = pack_ensure_core(cache, lang, territory) else {
+        return bintl.number_symbols("root", "")
+    }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            loc.symbols.clone()
+        } else {
+            bintl.number_symbols("root", "")
+        }
+    }
+}
+
+priv fn pack_currency_symbol(cache: Shared<Mutex<PackCache>>, lang: str, territory: str, code: str, narrow: bool) -> str {
+    let .Some(idx) = pack_ensure_core(cache, lang, territory) else {
+        return code.clone()
+    }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_currency_symbol(loc, code, narrow)
+        } else {
+            code.clone()
+        }
+    }
+}
+
+priv fn pack_currency_name(cache: Shared<Mutex<PackCache>>, lang: str, code: str, plural: u8) -> Option<str> {
+    let .Some(idx) = pack_ensure_core(cache, lang, "") else { return .None }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_currency_name(loc, code, plural)
+        } else {
+            .None
+        }
+    }
+}
+
+priv fn pack_currency_accounting_pattern(cache: Shared<Mutex<PackCache>>, lang: str) -> Option<str> {
+    let .Some(idx) = pack_ensure_core(cache, lang, "") else { return .None }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            loc.accounting_pattern.clone()
+        } else {
+            .None
+        }
+    }
+}
+
+priv fn pack_compact_rule(cache: Shared<Mutex<PackCache>>, lang: str, territory: str, long_form: bool, mag: u8, plural: u8) -> bintl.CompactRule {
+    let .Some(idx) = pack_ensure_core(cache, lang, territory) else {
+        return bintl.CompactRule { divisor_exp: 0u8, pattern: "{n}" }
+    }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_compact_rule(loc, long_form, mag, plural)
+        } else {
+            bintl.CompactRule { divisor_exp: 0u8, pattern: "{n}" }
+        }
+    }
+}
+
+priv fn pack_unit_pattern(cache: Shared<Mutex<PackCache>>, lang: str, territory: str, unit: str, width: u8, plural: u8) -> Option<str> {
+    if unit_name_to_id(unit).is_none() { return .None }
+    let .Some(idx) = pack_ensure_core(cache, lang, territory) else { return .None }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_unit_pattern(loc, unit, width, plural)
+        } else {
+            .None
+        }
+    }
+}
+
+priv fn pack_month_name(cache: Shared<Mutex<PackCache>>, lang: str, month: u8, width: u8, standalone: bool) -> str {
+    let .Some(idx) = pack_ensure_core(cache, lang, "") else {
+        return bintl.month_name("en", width, month, standalone)
+    }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_month_name(loc, month, width, standalone)
+        } else {
+            bintl.month_name("en", width, month, standalone)
+        }
+    }
+}
+
+priv fn pack_weekday_name(cache: Shared<Mutex<PackCache>>, lang: str, weekday: u8, width: u8, standalone: bool) -> str {
+    let .Some(idx) = pack_ensure_core(cache, lang, "") else {
+        return bintl.weekday_name("en", width, weekday)
+    }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_weekday_name(loc, weekday, width, standalone)
+        } else {
+            bintl.weekday_name("en", width, weekday)
+        }
+    }
+}
+
+priv fn pack_day_period(cache: Shared<Mutex<PackCache>>, lang: str, pm: bool, width: u8) -> str {
+    let .Some(idx) = pack_ensure_core(cache, lang, "") else {
+        return if pm { "PM" } else { "AM" }
+    }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_day_period(loc, pm, width)
+        } else {
+            if pm { "PM" } else { "AM" }
+        }
+    }
+}
+
+priv fn pack_date_pattern(cache: Shared<Mutex<PackCache>>, lang: str, territory: str, length: u8, fields_id: u8) -> str {
+    let .Some(idx) = pack_ensure_core(cache, lang, territory) else {
+        return bintl.date_pattern("en", "", length, fields_id)
+    }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_date_pattern(loc, length, fields_id)
+        } else {
+            bintl.date_pattern("en", "", length, fields_id)
+        }
+    }
+}
+
+priv fn pack_time_pattern(cache: Shared<Mutex<PackCache>>, lang: str, territory: str, precision: u8, hour_cycle: u8) -> str {
+    let .Some(idx) = pack_ensure_core(cache, lang, territory) else {
+        return bintl.time_pattern("en", hour_cycle, precision)
+    }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_time_pattern(loc, precision, hour_cycle)
+        } else {
+            bintl.time_pattern("en", hour_cycle, precision)
+        }
+    }
+}
+
+priv fn pack_datetime_glue(cache: Shared<Mutex<PackCache>>, lang: str, length: u8) -> str {
+    let .Some(idx) = pack_ensure_core(cache, lang, "") else {
+        return "{d}, {t}"
+    }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_datetime_glue(loc, length)
+        } else {
+            "{d}, {t}"
+        }
+    }
+}
+
+priv fn pack_date_range_separator(cache: Shared<Mutex<PackCache>>, lang: str) -> str {
+    let .Some(idx) = pack_ensure_core(cache, lang, "") else {
+        return "\u{2009}–\u{2009}"
+    }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            loc.range_sep.clone()
+        } else {
+            "\u{2009}–\u{2009}"
+        }
+    }
+}
+
+priv fn pack_default_hour_cycle(cache: Shared<Mutex<PackCache>>, lang: str, territory: str) -> u8 {
+    let .Some(idx) = pack_ensure_core(cache, lang, territory) else {
+        return 12u8
+    }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            loc.default_hour_cycle
+        } else {
+            12u8
+        }
+    }
+}
+
+priv fn pack_relative_pattern(cache: Shared<Mutex<PackCache>>, lang: str, unit: u8, width: u8, future: bool, plural: u8) -> str {
+    let .Some(idx) = pack_ensure_core(cache, lang, "") else {
+        return bintl.relative_pattern("en", unit, width, future, plural)
+    }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_relative_pattern(loc, unit, width, future, plural)
+        } else {
+            bintl.relative_pattern("en", unit, width, future, plural)
+        }
+    }
+}
+
+priv fn pack_relative_auto(cache: Shared<Mutex<PackCache>>, lang: str, unit: u8, width: u8, value: i64) -> Option<str> {
+    if value < -2i64 || value > 2i64 { return .None }
+    let .Some(idx) = pack_ensure_core(cache, lang, "") else { return .None }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_relative_auto(loc, unit, width, value)
+        } else {
+            .None
+        }
+    }
+}
+
+priv fn pack_list_pattern(cache: Shared<Mutex<PackCache>>, lang: str, territory: str, kind: u8, width: u8) -> bintl.ListPattern {
+    let .Some(idx) = pack_ensure_core(cache, lang, territory) else {
+        return bintl.list_pattern("en", "", kind, width)
+    }
+    Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.core_locales.get_view(idx) is .Some(loc) {
+            query_list_pattern(loc, kind, width)
+        } else {
+            bintl.list_pattern("en", "", kind, width)
+        }
+    }
+}
+
+priv fn pack_display_name(cache: Shared<Mutex<PackCache>>, lang: str, kind: u8, code: str, width: u8) -> Option<str> {
+    let .Some(cid) = display_code_to_id(kind, code) else { return .None }
+    let .Some(idx) = pack_ensure_disp(cache, lang) else { return .None }
+    let hit: Option<str> = Shared.with_mutex(cache) { mut st: PackCache =>
+        if st.disp_locales.get_view(idx) is .Some(disp) {
+            query_display_entry(disp, kind, cid, width)
+        } else {
+            .None
+        }
+    }
+    if hit.is_some() { return hit }
+    if kind == bintl.DISPLAY_CURRENCY {
+        return pack_currency_name(cache, lang, code, 1u8)
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Public `LocaleDataProvider` Layers (`Full` and `FromPack`)
+// ---------------------------------------------------------------------------
+
+/// Full ~150-locale CLDR 49 `LocaleDataProvider` backed by 2 chunked Zstd L19 streams
+/// (core formatting + scoped `DisplayNames`) with lazy thread-safe decompression caching.
+/// Pure Blood (`caps: []`, `needs {}`).
+pub layer LocaleDataProvider.Full: bintl.LocaleDataProvider {
+    let cache: Shared<Mutex<FullCache>> = init_full_cache()
+
+    fn likely_script(lang: str, territory: str) -> Option<str> {
+        full_likely_script(lang, territory)
+    }
+
+    fn default_territory(lang: str) -> Option<str> {
+        full_default_territory(lang)
+    }
+
+    fn is_rtl_script(script: str) -> bool {
+        bintl.is_rtl_script(script)
+    }
+
+    fn parent_locale_override(tag: str) -> Option<str> {
+        full_parent_override(tag)
+    }
+
+    fn number_symbols(lang: str, territory: str) -> bintl.NumberSymbols {
+        full_number_symbols(cache, lang, territory)
+    }
+
+    fn numbering_system_zero(numsys: str) -> Option<u32> {
+        full_numbering_system_zero(numsys)
+    }
+
+    fn currency_minor_digits(code: str) -> u8 {
+        bintl.currency_minor_digits(code)
+    }
+
+    fn currency_symbol(lang: str, territory: str, code: str, narrow: bool) -> str {
+        full_currency_symbol(cache, lang, territory, code, narrow)
+    }
+
+    fn currency_name(lang: str, code: str, plural: u8) -> Option<str> {
+        full_currency_name(cache, lang, code, plural)
+    }
+
+    fn currency_accounting_pattern(lang: str) -> Option<str> {
+        full_currency_accounting_pattern(cache, lang)
+    }
+
+    fn compact_rule(lang: str, territory: str, long_form: bool, mag: u8, plural: u8) -> bintl.CompactRule {
+        full_compact_rule(cache, lang, territory, long_form, mag, plural)
+    }
+
+    fn unit_pattern(lang: str, territory: str, unit: str, width: u8, plural: u8) -> Option<str> {
+        full_unit_pattern(cache, lang, territory, unit, width, plural)
+    }
+
+    fn month_name(lang: str, month: u8, width: u8, standalone: bool) -> str {
+        full_month_name(cache, lang, month, width, standalone)
+    }
+
+    fn weekday_name(lang: str, weekday: u8, width: u8, standalone: bool) -> str {
+        full_weekday_name(cache, lang, weekday, width, standalone)
+    }
+
+    fn day_period(lang: str, pm: bool, width: u8) -> str {
+        full_day_period(cache, lang, pm, width)
+    }
+
+    fn date_pattern(lang: str, territory: str, length: u8, fields_id: u8) -> str {
+        full_date_pattern(cache, lang, territory, length, fields_id)
+    }
+
+    fn time_pattern(lang: str, territory: str, precision: u8, hour_cycle: u8) -> str {
+        full_time_pattern(cache, lang, territory, precision, hour_cycle)
+    }
+
+    fn datetime_glue(lang: str, length: u8) -> str {
+        full_datetime_glue(cache, lang, length)
+    }
+
+    fn date_range_separator(lang: str) -> str {
+        full_date_range_separator(cache, lang)
+    }
+
+    fn default_hour_cycle(lang: str, territory: str) -> u8 {
+        full_default_hour_cycle(cache, lang, territory)
+    }
+
+    fn relative_pattern(lang: str, unit: u8, width: u8, future: bool, plural: u8) -> str {
+        full_relative_pattern(cache, lang, unit, width, future, plural)
+    }
+
+    fn relative_auto(lang: str, unit: u8, width: u8, value: i64) -> Option<str> {
+        full_relative_auto(cache, lang, unit, width, value)
+    }
+
+    fn list_pattern(lang: str, territory: str, kind: u8, width: u8) -> bintl.ListPattern {
+        full_list_pattern(cache, lang, territory, kind, width)
+    }
+
+    fn display_name(lang: str, kind: u8, code: str, width: u8) -> Option<str> {
+        full_display_name(cache, lang, kind, code, width)
+    }
+
+    fn collation_tailoring(lang: str, co: str) -> u8 {
+        full_collation_tailoring(lang, co)
+    }
+
+    fn collation_weight(cp: u32, tailoring: u8) -> bintl.CollationWeight {
+        full_collation_weight(cp, tailoring)
+    }
+
+    fn collation_expansion(cp: u32, tailoring: u8) -> Option<(u32, u32)> {
+        bintl.collation_expansion(cp, tailoring)
+    }
+
+    fn is_variable_punct(cp: u32) -> bool {
+        bintl.is_variable_punct(cp)
+    }
+}
+
+/// Custom subset `LocaleDataProvider` backed by a caller-supplied `"BINTL1\0\0"` binary pack
+/// generated via `tools/gen_cldr.py --locales ... --emit-pack out.bin`.
+/// Pure Blood (`caps: []`, `needs {}`).
+pub layer LocaleDataProvider.FromPack(pack_bytes: Vec<u8>): bintl.LocaleDataProvider {
+    let cache: Shared<Mutex<PackCache>> = init_pack_cache(pack_bytes)
+
+    fn likely_script(lang: str, territory: str) -> Option<str> {
+        full_likely_script(lang, territory)
+    }
+
+    fn default_territory(lang: str) -> Option<str> {
+        full_default_territory(lang)
+    }
+
+    fn is_rtl_script(script: str) -> bool {
+        bintl.is_rtl_script(script)
+    }
+
+    fn parent_locale_override(tag: str) -> Option<str> {
+        full_parent_override(tag)
+    }
+
+    fn number_symbols(lang: str, territory: str) -> bintl.NumberSymbols {
+        pack_number_symbols(cache, lang, territory)
+    }
+
+    fn numbering_system_zero(numsys: str) -> Option<u32> {
+        full_numbering_system_zero(numsys)
+    }
+
+    fn currency_minor_digits(code: str) -> u8 {
+        bintl.currency_minor_digits(code)
+    }
+
+    fn currency_symbol(lang: str, territory: str, code: str, narrow: bool) -> str {
+        pack_currency_symbol(cache, lang, territory, code, narrow)
+    }
+
+    fn currency_name(lang: str, code: str, plural: u8) -> Option<str> {
+        pack_currency_name(cache, lang, code, plural)
+    }
+
+    fn currency_accounting_pattern(lang: str) -> Option<str> {
+        pack_currency_accounting_pattern(cache, lang)
+    }
+
+    fn compact_rule(lang: str, territory: str, long_form: bool, mag: u8, plural: u8) -> bintl.CompactRule {
+        pack_compact_rule(cache, lang, territory, long_form, mag, plural)
+    }
+
+    fn unit_pattern(lang: str, territory: str, unit: str, width: u8, plural: u8) -> Option<str> {
+        pack_unit_pattern(cache, lang, territory, unit, width, plural)
+    }
+
+    fn month_name(lang: str, month: u8, width: u8, standalone: bool) -> str {
+        pack_month_name(cache, lang, month, width, standalone)
+    }
+
+    fn weekday_name(lang: str, weekday: u8, width: u8, standalone: bool) -> str {
+        pack_weekday_name(cache, lang, weekday, width, standalone)
+    }
+
+    fn day_period(lang: str, pm: bool, width: u8) -> str {
+        pack_day_period(cache, lang, pm, width)
+    }
+
+    fn date_pattern(lang: str, territory: str, length: u8, fields_id: u8) -> str {
+        pack_date_pattern(cache, lang, territory, length, fields_id)
+    }
+
+    fn time_pattern(lang: str, territory: str, precision: u8, hour_cycle: u8) -> str {
+        pack_time_pattern(cache, lang, territory, precision, hour_cycle)
+    }
+
+    fn datetime_glue(lang: str, length: u8) -> str {
+        pack_datetime_glue(cache, lang, length)
+    }
+
+    fn date_range_separator(lang: str) -> str {
+        pack_date_range_separator(cache, lang)
+    }
+
+    fn default_hour_cycle(lang: str, territory: str) -> u8 {
+        pack_default_hour_cycle(cache, lang, territory)
+    }
+
+    fn relative_pattern(lang: str, unit: u8, width: u8, future: bool, plural: u8) -> str {
+        pack_relative_pattern(cache, lang, unit, width, future, plural)
+    }
+
+    fn relative_auto(lang: str, unit: u8, width: u8, value: i64) -> Option<str> {
+        pack_relative_auto(cache, lang, unit, width, value)
+    }
+
+    fn list_pattern(lang: str, territory: str, kind: u8, width: u8) -> bintl.ListPattern {
+        pack_list_pattern(cache, lang, territory, kind, width)
+    }
+
+    fn display_name(lang: str, kind: u8, code: str, width: u8) -> Option<str> {
+        pack_display_name(cache, lang, kind, code, width)
+    }
+
+    fn collation_tailoring(lang: str, co: str) -> u8 {
+        full_collation_tailoring(lang, co)
+    }
+
+    fn collation_weight(cp: u32, tailoring: u8) -> bintl.CollationWeight {
+        full_collation_weight(cp, tailoring)
+    }
+
+    fn collation_expansion(cp: u32, tailoring: u8) -> Option<(u32, u32)> {
+        bintl.collation_expansion(cp, tailoring)
+    }
+
+    fn is_variable_punct(cp: u32) -> bool {
+        bintl.is_variable_punct(cp)
+    }
+}

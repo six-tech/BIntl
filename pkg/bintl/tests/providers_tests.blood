@@ -1,0 +1,132 @@
+namespace bintl
+
+/// Custom test-fake `LocaleDataProvider` overriding number symbols & units to prove provider swap.
+priv layer LocaleDataProvider.CustomTest: LocaleDataProvider needs { LocaleDataProvider } {
+    fn number_symbols(lang: str, territory: str) -> NumberSymbols {
+        if lang == "zz" {
+            return NumberSymbols {
+                decimal: ";"
+                group: "_"
+                minus: "~"
+                plus: "+"
+                percent: "%"
+                nan: "NaN"
+                infinity: "∞"
+                default_nu: "latn"
+                min_grouping_digits: 1u8
+                primary_group: 3u8
+                secondary_group: 3u8
+                percent_pattern: "{n}%"
+                currency_pattern: "{s}{n}"
+                currency_neg_pattern: "~{s}{n}"
+                arab_decimal: ";"
+                arab_group: "_"
+            }
+        }
+        LocaleDataProvider.number_symbols(lang, territory)
+    }
+
+    fn unit_pattern(lang: str, territory: str, unit: str, width: u8, plural: u8) -> Option<str> {
+        if unit == "celsius" {
+            return .Some("{n}°C")
+        }
+        LocaleDataProvider.unit_pattern(lang, territory, unit, width, plural)
+    }
+
+    ..
+}
+
+/// Custom test-fake `TimeZoneProvider` for a synthetic zone `"Mars/Jezero"` (+04:30).
+priv layer TimeZoneProvider.CustomMars: TimeZoneProvider {
+    fn resolve_offset(zone: str, _unix_secs: i64) -> ZoneOffsetInfo fails { IntlError } {
+        if zone == "Mars/Jezero" {
+            return ZoneOffsetInfo { offset_secs: 16200i32, is_dst: false, abbrev: "MTC+4:30" }
+        }
+        if parse_fixed_offset_zone(zone) is .Some(info) {
+            return info
+        }
+        fail .InvalidDateTime("`$zone` is not supported")
+    }
+
+    fn canonicalize_zone(zone: str) -> str fails { IntlError } {
+        if zone == "Mars/Jezero" { return "Mars/Jezero" }
+        let .Some(c) = canonicalize_fixed_offset_zone(zone) else {
+            fail .InvalidDateTime("`$zone` is not supported")
+        }
+        c
+    }
+
+    fn supported_time_zones() -> Vec<str> {
+        ["Mars/Jezero", "UTC"]
+    }
+
+    fn local_time_zone() -> str {
+        "Mars/Jezero"
+    }
+}
+
+test "custom locale data provider swap overrides symbols and units" {
+    provide { GregorianCalendar, TimeZoneProvider.Utc, LocaleDataProvider.Core, LocaleDataProvider.CustomTest } {
+        let zz: Locale = parse_locale("zz")?
+        let nf: NumberFormatter = NumberFormatter.new(zz, NumberOptions.default())?
+        // Note: NumberFormatter.format stays `needs {}` after `.new` resolves symbols.
+        assert nf.format(Number.from_f64(-1234.5)?) == "~1_234;5"
+
+        let en: Locale = parse_locale("en")?
+        let temp: UnitFormatter = UnitFormatter.new(en, "celsius", UnitOptions.default())?
+        assert temp.format(Number.from_i64(22i64)) == "22°C"
+    }
+}
+
+test "custom time zone provider swap and instant parsing" {
+    provide { GregorianCalendar, LocaleDataProvider.Core, TimeZoneProvider.CustomMars } {
+        assert TimeZoneProvider.local_time_zone() == "Mars/Jezero"
+        assert TimeZoneProvider.canonicalize_zone("Mars/Jezero")? == "Mars/Jezero"
+        assert TimeZoneProvider.supported_time_zones() == ["Mars/Jezero", "UTC"]
+
+        let wall: DateTime = DateTime.from_unix_millis_in_zone(0i64, "Mars/Jezero")?
+        assert wall == DateTime.new(1970i32, 1u8, 1u8, 4u8, 30u8, 0u8)?
+
+        // RFC 3339 with 'T', 't', and space separators + fractional seconds.
+        let t_upper: DateTime = DateTime.from_instant_in_zone("2026-11-02T09:30:00Z", "Mars/Jezero")?
+        assert t_upper == DateTime.new(2026i32, 11u8, 2u8, 14u8, 0u8, 0u8)?
+        let t_lower: DateTime = DateTime.from_instant_in_zone("2026-11-02t09:30:00Z", "Mars/Jezero")?
+        assert t_lower == t_upper
+        let t_space: DateTime = DateTime.from_instant_in_zone("2026-11-02 10:30:00.250+01:00", "Mars/Jezero")?
+        assert t_space.hour == 14u8
+        assert t_space.minute == 0u8
+        assert t_space.nanosecond == 250000000u32
+
+        // Plain wall time without offset or Z is rejected.
+        assert (try DateTime.from_instant_in_zone("2026-11-02T09:30:00", "UTC")).is_err()
+        assert (try DateTime.from_instant_in_zone("2026-11-02", "UTC")).is_err()
+    }
+}
+
+test "default utc time zone provider and fixed offsets" {
+    provide { BIntlCore } {
+        assert TimeZoneProvider.local_time_zone() == "UTC"
+        assert TimeZoneProvider.supported_time_zones() == ["UTC"]
+        assert TimeZoneProvider.canonicalize_zone("utc")? == "UTC"
+        assert TimeZoneProvider.canonicalize_zone("Etc/UTC")? == "UTC"
+        assert TimeZoneProvider.canonicalize_zone("etc/gmt+5")? == "Etc/GMT+5"
+        assert TimeZoneProvider.canonicalize_zone("−05:30")? == "-05:30"
+
+        let gmt_plus5: ZoneOffsetInfo = TimeZoneProvider.resolve_offset("Etc/GMT+5", 0i64)?
+        assert gmt_plus5.offset_secs == -18000i32
+        assert !gmt_plus5.is_dst
+
+        let gmt_minus9: ZoneOffsetInfo = TimeZoneProvider.resolve_offset("Etc/GMT-9", 0i64)?
+        assert gmt_minus9.offset_secs == 32400i32
+
+        let unicode_minus: ZoneOffsetInfo = TimeZoneProvider.resolve_offset("−05:30", 0i64)?
+        assert unicode_minus.offset_secs == -19800i32
+
+        let gmt_off: ZoneOffsetInfo = TimeZoneProvider.resolve_offset("GMT+10:30", 0i64)?
+        assert gmt_off.offset_secs == 37800i32
+
+        // GregorianCalendar default project_calendar_date returns .None.
+        let dt: DateTime = DateTime.date(2026i32, 10u8, 27u8)?
+        assert CalendarSystem.project_calendar_date(parse_locale("en-US")?, dt)? == .None
+    }
+}

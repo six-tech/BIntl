@@ -1,0 +1,487 @@
+namespace bintl_ecma402
+
+/// Total count of CLDR 49 numeric numbering systems.
+pub const NUMBERING_SYSTEM_COUNT: u64 = 78u64
+
+/// All 78 CLDR 49 numeric numbering system IDs in canonical sorted ASCII order.
+pub const NUMBERING_SYSTEM_NAMES: [str; 78] = [
+    "adlm",
+    "ahom",
+    "arab",
+    "arabext",
+    "bali",
+    "beng",
+    "bhks",
+    "brah",
+    "cakm",
+    "cham",
+    "deva",
+    "diak",
+    "fullwide",
+    "gara",
+    "gong",
+    "gonm",
+    "gujr",
+    "gukh",
+    "guru",
+    "hanidec",
+    "hmng",
+    "hmnp",
+    "java",
+    "kali",
+    "kawi",
+    "khmr",
+    "knda",
+    "krai",
+    "lana",
+    "lanatham",
+    "laoo",
+    "latn",
+    "lepc",
+    "limb",
+    "mathbold",
+    "mathdbl",
+    "mathmono",
+    "mathsanb",
+    "mathsans",
+    "mlym",
+    "modi",
+    "mong",
+    "mroo",
+    "mtei",
+    "mymr",
+    "mymrepka",
+    "mymrpao",
+    "mymrshan",
+    "mymrtlng",
+    "nagm",
+    "newa",
+    "nkoo",
+    "olck",
+    "onao",
+    "orya",
+    "osma",
+    "outlined",
+    "rohg",
+    "saur",
+    "segment",
+    "shrd",
+    "sind",
+    "sinh",
+    "sora",
+    "sund",
+    "sunu",
+    "takr",
+    "talu",
+    "tamldec",
+    "telu",
+    "thai",
+    "tibt",
+    "tirh",
+    "tnsa",
+    "tols",
+    "vaii",
+    "wara",
+    "wcho",
+]
+
+/// Non-contiguous CJK decimal digits for `hanidec` (`〇一二三四五六七八九`).
+priv const NUM_HANIDEC_DIGITS: [u32; 10] = [
+    0x3007u32,
+    0x4e00u32,
+    0x4e8cu32,
+    0x4e09u32,
+    0x56dbu32,
+    0x4e94u32,
+    0x516du32,
+    0x4e03u32,
+    0x516bu32,
+    0x4e5du32,
+]
+
+/// A resolved CLDR 49 numeric numbering system with its canonical lowercase ID and 10 digit scalars.
+@derive(Eq)
+pub struct NumberingSystem {
+    pub name: str
+    pub digits: [u32; 10]
+}
+
+/// Returns the default Latin numbering system (`"latn"`, `'0'..'9'`).
+pub fn NumberingSystem.latin() -> NumberingSystem {
+    NumberingSystem {
+        name: "latn"
+        digits: [0x30u32, 0x31u32, 0x32u32, 0x33u32, 0x34u32, 0x35u32, 0x36u32, 0x37u32, 0x38u32, 0x39u32]
+    }
+}
+
+/// Whether this numbering system uses standard ASCII Latin digits (`"latn"`).
+pub fn NumberingSystem.is_latin(ns: NumberingSystem) -> bool {
+    ns.name == "latn"
+}
+
+priv fn num_ascii_lower(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn num_contiguous_digits(zero: u32) -> [u32; 10] {
+    [
+        zero,
+        zero + 1u32,
+        zero + 2u32,
+        zero + 3u32,
+        zero + 4u32,
+        zero + 5u32,
+        zero + 6u32,
+        zero + 7u32,
+        zero + 8u32,
+        zero + 9u32,
+    ]
+}
+
+/// Looks up one of the 78 CLDR 49 numeric numbering systems by case-insensitive ID.
+/// Returns `.None` for algorithmic systems (`"roman"`, `"jpan"`, `"ethi"`, `"hans"`), unknown IDs, or `""`.
+pub fn lookup_numbering_system(name: str) -> Option<NumberingSystem> {
+    if name.is_empty() { return .None }
+    let lower: str = num_ascii_lower(name)
+    if lower == "hanidec" {
+        return .Some(NumberingSystem {
+            name: "hanidec"
+            digits: NUM_HANIDEC_DIGITS
+        })
+    }
+    let zero_opt: Option<u32> = match lower {
+        "adlm" => .Some(0x1e950u32)
+        "ahom" => .Some(0x11730u32)
+        "arab" => .Some(0x0660u32)
+        "arabext" => .Some(0x06f0u32)
+        "bali" => .Some(0x1b50u32)
+        "beng" => .Some(0x09e6u32)
+        "bhks" => .Some(0x11c50u32)
+        "brah" => .Some(0x11066u32)
+        "cakm" => .Some(0x11136u32)
+        "cham" => .Some(0xaa50u32)
+        "deva" => .Some(0x0966u32)
+        "diak" => .Some(0x11950u32)
+        "fullwide" => .Some(0xff10u32)
+        "gara" => .Some(0x10d40u32)
+        "gong" => .Some(0x11da0u32)
+        "gonm" => .Some(0x11d50u32)
+        "gujr" => .Some(0x0ae6u32)
+        "gukh" => .Some(0x16130u32)
+        "guru" => .Some(0x0a66u32)
+        "hmng" => .Some(0x16b50u32)
+        "hmnp" => .Some(0x1e140u32)
+        "java" => .Some(0xa9d0u32)
+        "kali" => .Some(0xa900u32)
+        "kawi" => .Some(0x11f50u32)
+        "khmr" => .Some(0x17e0u32)
+        "knda" => .Some(0x0ce6u32)
+        "krai" => .Some(0x16d70u32)
+        "lana" => .Some(0x1a80u32)
+        "lanatham" => .Some(0x1a90u32)
+        "laoo" => .Some(0x0ed0u32)
+        "latn" => .Some(0x0030u32)
+        "lepc" => .Some(0x1c40u32)
+        "limb" => .Some(0x1946u32)
+        "mathbold" => .Some(0x1d7ceu32)
+        "mathdbl" => .Some(0x1d7d8u32)
+        "mathmono" => .Some(0x1d7f6u32)
+        "mathsanb" => .Some(0x1d7ecu32)
+        "mathsans" => .Some(0x1d7e2u32)
+        "mlym" => .Some(0x0d66u32)
+        "modi" => .Some(0x11650u32)
+        "mong" => .Some(0x1810u32)
+        "mroo" => .Some(0x16a60u32)
+        "mtei" => .Some(0xabf0u32)
+        "mymr" => .Some(0x1040u32)
+        "mymrepka" => .Some(0x116dau32)
+        "mymrpao" => .Some(0x116d0u32)
+        "mymrshan" => .Some(0x1090u32)
+        "mymrtlng" => .Some(0xa9f0u32)
+        "nagm" => .Some(0x1e4f0u32)
+        "newa" => .Some(0x11450u32)
+        "nkoo" => .Some(0x07c0u32)
+        "olck" => .Some(0x1c50u32)
+        "onao" => .Some(0x1e5f1u32)
+        "orya" => .Some(0x0b66u32)
+        "osma" => .Some(0x104a0u32)
+        "outlined" => .Some(0x1ccf0u32)
+        "rohg" => .Some(0x10d30u32)
+        "saur" => .Some(0xa8d0u32)
+        "segment" => .Some(0x1fbf0u32)
+        "shrd" => .Some(0x111d0u32)
+        "sind" => .Some(0x112f0u32)
+        "sinh" => .Some(0x0de6u32)
+        "sora" => .Some(0x110f0u32)
+        "sund" => .Some(0x1bb0u32)
+        "sunu" => .Some(0x11bf0u32)
+        "takr" => .Some(0x116c0u32)
+        "talu" => .Some(0x19d0u32)
+        "tamldec" => .Some(0x0be6u32)
+        "telu" => .Some(0x0c66u32)
+        "thai" => .Some(0x0e50u32)
+        "tibt" => .Some(0x0f20u32)
+        "tirh" => .Some(0x114d0u32)
+        "tnsa" => .Some(0x16ac0u32)
+        "tols" => .Some(0x11de0u32)
+        "vaii" => .Some(0xa620u32)
+        "wara" => .Some(0x118e0u32)
+        "wcho" => .Some(0x1e2f0u32)
+        _ => .None
+    }
+    let .Some(zero) = zero_opt else { return .None }
+    .Some(NumberingSystem {
+        name: lower
+        digits: num_contiguous_digits(zero)
+    })
+}
+
+priv fn num_has_ascii_digit(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        if b >= '0' && b <= '9' { return true }
+    }
+    false
+}
+
+/// Translates ASCII digits `'0'..'9'` in `text` to the digits of `ns`.
+/// Fast-paths `"latn"` and digit-free strings with no re-encoding.
+pub fn translate_digits(text: str, ns: NumberingSystem) -> str {
+    if ns.is_latin() || !num_has_ascii_digit(text) {
+        return text.clone()
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len() * 3u64)
+    let len: u64 = text.len()
+    let i: u64 = 0u64
+    while i < len {
+        let b: u8 = text.byte(i)
+        if b >= '0' && b <= '9' {
+            let d: u64 = (b - '0').to_u64()
+            out.push_str(std.text.from_scalar(ns.digits[d]))
+            i += 1u64
+        } else if b < 0x80u8 {
+            out.push_byte(b)
+            i += 1u64
+        } else {
+            let dec: std.text.Decoded = std.text.decode_char(text, i)
+            out.push_str(std.text.from_scalar(dec.c))
+            i += dec.len
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => text.clone() }
+}
+
+/// Translates ASCII digits in every part of `parts` in one pass using `ns`.
+pub fn translate_parts_digits(mut parts: Vec<FormatPart>, ns: NumberingSystem) {
+    if ns.is_latin() { return }
+    for i in 0u64..parts.len() {
+        if num_has_ascii_digit(parts[i].value) {
+            let translated: str = translate_digits(parts[i].value, ns)
+            parts[i].value = translated
+        }
+    }
+}
+
+/// Fully resolved locale + numbering-system symbols for ECMA-402 number formatting,
+/// including CLDR root overlays for `arab`/`arabext` and regional currency overrides.
+@derive(Eq)
+pub struct ResolvedNumberSymbols {
+    pub decimal: str
+    pub group: str
+    pub minus: str
+    pub plus: str
+    pub percent: str
+    pub percent_before: bool
+    pub nan: str
+    pub infinity: str
+    pub exponential: str
+    pub min_grouping_digits: u8
+    pub primary_group: u8
+    pub secondary_group: u8
+    pub currency_before: bool
+    pub currency_space: str
+    pub currency_mark: str
+    pub currency_pattern: str
+    pub currency_neg_pattern: str
+    pub currency_group: Option<str>
+    pub currency_decimal: Option<str>
+    pub numbering: NumberingSystem
+}
+
+priv fn num_extract_between_n_and_s(pattern: str) -> (bool, str, str) {
+    let n_pos: u64 = pattern.find("{n}") catch { NotFound { .. } => 0u64 }
+    let s_pos: u64 = pattern.find("{s}") catch { NotFound { .. } => 0u64 }
+    let s_before: bool = s_pos < n_pos
+    let mark: str = ""
+    let space: str = ""
+    if s_before {
+        if s_pos > 0u64 {
+            let pre: view str = pattern[0u64..s_pos]
+            mark = pre.to_owned()
+        }
+        let after_s: u64 = s_pos + 3u64
+        if after_s < n_pos {
+            let mid: view str = pattern[after_s..n_pos]
+            space = mid.to_owned()
+        }
+    } else {
+        let after_n: u64 = n_pos + 3u64
+        if after_n < s_pos {
+            let mid: view str = pattern[after_n..s_pos]
+            space = mid.to_owned()
+        }
+    }
+    (s_before, space, mark)
+}
+
+priv fn num_extract_percent_parts(pattern: str, fallback_pct: str) -> (bool, str) {
+    let n_pos: u64 = pattern.find("{n}") catch { NotFound { .. } => return (false, fallback_pct.clone()) }
+    if n_pos > 0u64 {
+        let pre: view str = pattern[0u64..n_pos]
+        return (true, pre.to_owned())
+    }
+    let after_n: u64 = n_pos + 3u64
+    if after_n < pattern.len() {
+        let suf: view str = pattern[after_n..]
+        return (false, suf.to_owned())
+    }
+    (false, fallback_pct.clone())
+}
+
+priv fn num_is_indian_locale(lang: str, territory: str) -> bool {
+    if lang == "en" && territory == "IN" { return true }
+    match lang {
+        "hi" | "bn" | "mr" | "ta" | "gu" | "kn" | "ml" | "pa" | "te" | "or" | "as" => true
+        _ => false
+    }
+}
+
+/// Resolves numbering system and formatting symbols for `locale` with optional explicit
+/// `nu_override` (e.g. `options.numbering_system`), applying CLDR 49 `arab`/`arabext` root
+/// overlays and regional `currencyGroup`/`currencyDecimal` overrides.
+pub fn resolve_number_symbols(
+    locale: bintl.Locale,
+    nu_override: Option<str>,
+) -> ResolvedNumberSymbols needs { bintl.LocaleDataProvider } {
+    let territory: str = locale.territory.clone() ?? ""
+    let syms: bintl.NumberSymbols = bintl.LocaleDataProvider.number_symbols(locale.language, territory)
+    let default_ns: NumberingSystem = lookup_numbering_system(syms.default_nu) ?? NumberingSystem.latin()
+
+    let requested_ns: Option<NumberingSystem> = match nu_override {
+        .Some(ov) => lookup_numbering_system(ov)
+        .None => match locale.u_extension("nu") {
+            .Some(ext) => lookup_numbering_system(ext)
+            .None => .None
+        }
+    }
+    let active_ns: NumberingSystem = match requested_ns {
+        .Some(ns) => ns
+        .None => default_ns.clone()
+    }
+
+    let (cur_before, cur_space, cur_mark): (bool, str, str) = num_extract_between_n_and_s(syms.currency_pattern)
+    let (pct_before, pct_str): (bool, str) = num_extract_percent_parts(syms.percent_pattern, syms.percent)
+
+    let decimal: str = syms.decimal.clone()
+    let group: str = syms.group.clone()
+    let minus: str = syms.minus.clone()
+    let plus: str = syms.plus.clone()
+    let percent: str = pct_str
+    let exponential: str = "E"
+    let currency_before: bool = cur_before
+    let currency_space: str = cur_space
+    let currency_mark: str = cur_mark
+    let percent_before: bool = pct_before
+
+    // Persian currency pattern in CLDR carries leading LRM U+200E.
+    if locale.language == "fa" && currency_mark.is_empty() && currency_before {
+        currency_mark = "\u{200e}"
+    }
+
+    // CLDR regional currencyGroup / currencyDecimal overrides.
+    let currency_group: Option<str> = if locale.language == "de" && territory == "AT" {
+        .Some(".")
+    } else {
+        .None
+    }
+    let currency_decimal: Option<str> = if (locale.language == "fr" || locale.language == "de" || locale.language == "it") && territory == "CH" {
+        .Some(".")
+    } else {
+        .None
+    }
+
+    // Switching away from a non-Latin default numbering system resets to the locale's Latin base first.
+    if active_ns.name != default_ns.name {
+        if default_ns.name == "arab" || default_ns.name == "arabext" {
+            decimal = "."
+            group = ","
+            minus = if locale.language == "ar" { "\u{200e}-" } else { "-" }
+            plus = if locale.language == "ar" { "\u{200e}+" } else { "+" }
+            percent = "%"
+            exponential = "E"
+        }
+        // Apply CLDR root overlays for `arab` and `arabext`.
+        if active_ns.name == "arab" {
+            decimal = "٫"
+            group = "٬"
+            minus = "\u{061c}-"
+            plus = "\u{061c}+"
+            percent = "٪\u{061c}"
+            exponential = "اس"
+            currency_before = false
+            currency_space = "\u{00a0}"
+            currency_mark = ""
+            currency_group = .None
+            currency_decimal = .None
+            percent_before = false
+        } else if active_ns.name == "arabext" {
+            decimal = "٫"
+            group = "٬"
+            minus = "\u{200e}-\u{200e}"
+            plus = "\u{200e}+\u{200e}"
+            percent = percent.replace("%", "٪")
+            exponential = "×۱۰^"
+            currency_group = .None
+            currency_decimal = .None
+        }
+    } else if active_ns.name == "arab" {
+        exponential = "اس"
+    } else if active_ns.name == "arabext" {
+        exponential = "×۱۰^"
+    }
+
+    let primary_group: u8 = syms.primary_group
+    let secondary_group: u8 = if num_is_indian_locale(locale.language, territory) {
+        2u8
+    } else {
+        syms.secondary_group
+    }
+
+    ResolvedNumberSymbols {
+        decimal: decimal
+        group: group
+        minus: minus
+        plus: plus
+        percent: percent
+        percent_before: percent_before
+        nan: syms.nan.clone()
+        infinity: syms.infinity.clone()
+        exponential: exponential
+        min_grouping_digits: syms.min_grouping_digits
+        primary_group: primary_group
+        secondary_group: secondary_group
+        currency_before: currency_before
+        currency_space: currency_space
+        currency_mark: currency_mark
+        currency_pattern: syms.currency_pattern.clone()
+        currency_neg_pattern: syms.currency_neg_pattern.clone()
+        currency_group: currency_group
+        currency_decimal: currency_decimal
+        numbering: active_ns
+    }
+}

@@ -1,0 +1,1303 @@
+namespace bintl_ecma402
+
+/// ECMA-402 `dateStyle` / `timeStyle` preset length.
+@derive(Copy, Eq)
+pub enum DateStyle {
+    Full
+    Long
+    Medium
+    Short
+}
+
+/// Canonical ECMA-402 string name for `DateStyle`.
+pub fn DateStyle.as_str(s: DateStyle) -> str {
+    match s {
+        .Full => "full"
+        .Long => "long"
+        .Medium => "medium"
+        .Short => "short"
+    }
+}
+
+/// Parses an ECMA-402 `dateStyle` / `timeStyle` option string.
+pub fn DateStyle.parse(text: str) -> DateStyle fails { bintl.IntlError } {
+    match text {
+        "full" => .Full
+        "long" => .Long
+        "medium" => .Medium
+        "short" => .Short
+        _ => fail .InvalidOptions("`$text` is not a valid dateStyle/timeStyle")
+    }
+}
+
+/// ECMA-402 text component width (`weekday`, `era`, `dayPeriod`).
+@derive(Copy, Eq)
+pub enum TextStyle {
+    Long
+    Short
+    Narrow
+}
+
+/// Canonical ECMA-402 string name for `TextStyle`.
+pub fn TextStyle.as_str(s: TextStyle) -> str {
+    match s {
+        .Long => "long"
+        .Short => "short"
+        .Narrow => "narrow"
+    }
+}
+
+/// Parses an ECMA-402 `long|short|narrow` style string.
+pub fn TextStyle.parse(text: str) -> TextStyle fails { bintl.IntlError } {
+    match text {
+        "long" => .Long
+        "short" => .Short
+        "narrow" => .Narrow
+        _ => fail .InvalidOptions("`$text` is not a valid text style")
+    }
+}
+
+/// ECMA-402 numeric component width (`year`, `day`, `hour`, `minute`, `second`).
+@derive(Copy, Eq)
+pub enum NumericStyle {
+    Numeric
+    TwoDigit
+}
+
+/// Canonical ECMA-402 string name for `NumericStyle`.
+pub fn NumericStyle.as_str(s: NumericStyle) -> str {
+    match s {
+        .Numeric => "numeric"
+        .TwoDigit => "2-digit"
+    }
+}
+
+/// Parses an ECMA-402 `numeric|2-digit` style string.
+pub fn NumericStyle.parse(text: str) -> NumericStyle fails { bintl.IntlError } {
+    match text {
+        "numeric" => .Numeric
+        "2-digit" => .TwoDigit
+        _ => fail .InvalidOptions("`$text` is not a valid numeric style")
+    }
+}
+
+/// ECMA-402 `month` component width.
+@derive(Copy, Eq)
+pub enum MonthStyle {
+    Numeric
+    TwoDigit
+    Long
+    Short
+    Narrow
+}
+
+/// Canonical ECMA-402 string name for `MonthStyle`.
+pub fn MonthStyle.as_str(s: MonthStyle) -> str {
+    match s {
+        .Numeric => "numeric"
+        .TwoDigit => "2-digit"
+        .Long => "long"
+        .Short => "short"
+        .Narrow => "narrow"
+    }
+}
+
+/// Parses an ECMA-402 `month` style string.
+pub fn MonthStyle.parse(text: str) -> MonthStyle fails { bintl.IntlError } {
+    match text {
+        "numeric" => .Numeric
+        "2-digit" => .TwoDigit
+        "long" => .Long
+        "short" => .Short
+        "narrow" => .Narrow
+        _ => fail .InvalidOptions("`$text` is not a valid month style")
+    }
+}
+
+/// ECMA-402 `ToDateTimeOptions` `required` parameter.
+@derive(Copy, Eq)
+pub enum DateTimeRequired {
+    Date
+    Time
+    Any
+}
+
+/// ECMA-402 `ToDateTimeOptions` `defaults` parameter.
+@derive(Copy, Eq)
+pub enum DateTimeDefaults {
+    Date
+    Time
+    All
+}
+
+/// Complete ECMA-402 `Intl.DateTimeFormat` options.
+@derive(Eq)
+pub struct EcmaDateTimeOptions {
+    pub date_style: Option<DateStyle> = .None
+    pub time_style: Option<DateStyle> = .None
+    pub weekday: Option<TextStyle> = .None
+    pub era: Option<TextStyle> = .None
+    pub year: Option<NumericStyle> = .None
+    pub month: Option<MonthStyle> = .None
+    pub day: Option<NumericStyle> = .None
+    pub day_period: Option<TextStyle> = .None
+    pub hour: Option<NumericStyle> = .None
+    pub minute: Option<NumericStyle> = .None
+    pub second: Option<NumericStyle> = .None
+    pub fractional_second_digits: Option<u8> = .None
+    pub time_zone_name: Option<ZoneNameStyle> = .None
+    pub hour12: Option<bool> = .None
+    pub hour_cycle: Option<EcmaHourCycle> = .None
+    pub time_zone: Option<str> = .None
+    pub calendar: Option<str> = .None
+    pub numbering_system: Option<str> = .None
+}
+
+/// Default `EcmaDateTimeOptions` (empty — populated via `to_datetime_options`).
+pub fn EcmaDateTimeOptions.default() -> EcmaDateTimeOptions {
+    EcmaDateTimeOptions {}
+}
+
+/// Resolved options returned by `EcmaDateTimeFormat.resolved_options`.
+@derive(Eq)
+pub struct ResolvedDateTimeFormatOptions {
+    pub locale: str
+    pub calendar: str
+    pub numbering_system: str
+    pub time_zone: str
+    pub hour_cycle: Option<EcmaHourCycle>
+    pub hour12: Option<bool>
+    pub date_style: Option<DateStyle>
+    pub time_style: Option<DateStyle>
+    pub weekday: Option<TextStyle>
+    pub era: Option<TextStyle>
+    pub year: Option<NumericStyle>
+    pub month: Option<MonthStyle>
+    pub day: Option<NumericStyle>
+    pub day_period: Option<TextStyle>
+    pub hour: Option<NumericStyle>
+    pub minute: Option<NumericStyle>
+    pub second: Option<NumericStyle>
+    pub fractional_second_digits: Option<u8>
+    pub time_zone_name: Option<ZoneNameStyle>
+}
+
+/// Maximum absolute valid ECMAScript Date millisecond timestamp (`8.64e15`).
+pub const TIME_CLIP_MAX_MS: f64 = 8_640_000_000_000_000.0
+
+/// ECMA-262 `TimeClip`: returns `.None` if `ms` is non-finite or `|ms| > 8.64e15`,
+/// otherwise truncates toward zero (mapping `-0.0` to `0i64`).
+pub fn time_clip(ms: f64) -> Option<i64> {
+    if !std.f64.is_finite(ms) { return .None }
+    if std.f64.abs(ms) > TIME_CLIP_MAX_MS { return .None }
+    let t: f64 = std.f64.trunc(ms)
+    if t == 0.0 { .Some(0i64) } else { .Some(t.to_i64()) }
+}
+
+priv fn dtf_has_date_components(o: EcmaDateTimeOptions) -> bool {
+    o.weekday.is_some() || o.year.is_some() || o.month.is_some() || o.day.is_some()
+}
+
+priv fn dtf_has_time_components(o: EcmaDateTimeOptions) -> bool {
+    o.day_period.is_some()
+        || o.hour.is_some()
+        || o.minute.is_some()
+        || o.second.is_some()
+        || o.fractional_second_digits.is_some()
+}
+
+priv fn dtf_has_any_components(o: EcmaDateTimeOptions) -> bool {
+    dtf_has_date_components(o) || dtf_has_time_components(o) || o.era.is_some() || o.time_zone_name.is_some()
+}
+
+/// ECMA-402 `ToDateTimeOptions(options, required, defaults)`.
+pub fn to_datetime_options(
+    options: EcmaDateTimeOptions,
+    required: DateTimeRequired,
+    defaults: DateTimeDefaults,
+) -> EcmaDateTimeOptions {
+    let out: EcmaDateTimeOptions = options.clone()
+    let need_defaults: bool = true
+    if required is .Date | .Any {
+        if dtf_has_date_components(out) { need_defaults = false }
+    }
+    if required is .Time | .Any {
+        if dtf_has_time_components(out) { need_defaults = false }
+    }
+    if out.date_style.is_some() || out.time_style.is_some() {
+        need_defaults = false
+    }
+    if need_defaults {
+        if defaults is .Date | .All {
+            out.year = .Some(.Numeric)
+            out.month = .Some(.Numeric)
+            out.day = .Some(.Numeric)
+        }
+        if defaults is .Time | .All {
+            out.hour = .Some(.Numeric)
+            out.minute = .Some(.Numeric)
+            out.second = .Some(.Numeric)
+        }
+    }
+    out
+}
+
+/// Full ECMA-402 `Intl.DateTimeFormat` engine.
+pub struct EcmaDateTimeFormat {
+    priv locale: bintl.Locale
+    priv locale_tag: str
+    priv lang: str
+    priv territory: str
+    priv calendar: str
+    priv numbering: NumberingSystem
+    priv decimal_sep: str
+    priv time_zone: str
+    priv hour_cycle: EcmaHourCycle
+    priv date_style: Option<DateStyle>
+    priv time_style: Option<DateStyle>
+    priv weekday: Option<TextStyle>
+    priv era: Option<TextStyle>
+    priv year: Option<NumericStyle>
+    priv month: Option<MonthStyle>
+    priv day: Option<NumericStyle>
+    priv day_period: Option<TextStyle>
+    priv hour: Option<NumericStyle>
+    priv minute: Option<NumericStyle>
+    priv second: Option<NumericStyle>
+    priv fractional_second_digits: Option<u8>
+    priv time_zone_name: Option<ZoneNameStyle>
+}
+
+priv fn dtf_ascii_lower(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn dtf_canonical_calendar(name: str) -> str {
+    let lower: str = dtf_ascii_lower(name.trim())
+    match lower {
+        "gregorian" => "gregory"
+        "islamicc" => "islamic-civil"
+        "ethiopic-amete-alem" => "ethioaa"
+        _ => lower
+    }
+}
+
+priv fn dtf_default_calendar(lang: str, territory: str) -> str {
+    if lang == "th" || territory == "TH" { return "buddhist" }
+    if lang == "fa" || territory == "IR" || territory == "AF" { return "persian" }
+    "gregory"
+}
+
+priv fn dtf_resolve_hour_cycle(
+    locale: bintl.Locale,
+    territory: str,
+    hour12: Option<bool>,
+    hour_cycle: Option<EcmaHourCycle>,
+) -> EcmaHourCycle needs { bintl.LocaleDataProvider } {
+    let default_code: u8 = bintl.LocaleDataProvider.default_hour_cycle(locale.language, territory)
+    let locale_default: EcmaHourCycle = match default_code {
+        11u8 => .H11
+        12u8 => .H12
+        _ => .H23
+    }
+    if hour12 is .Some(h12) {
+        if h12 {
+            return if locale_default is .H11 { .H11 } else { .H12 }
+        } else {
+            return .H23
+        }
+    }
+    if hour_cycle is .Some(hc) {
+        return hc
+    }
+    if locale.u_extension("hc") is .Some(ext) {
+        if (try EcmaHourCycle.parse(dtf_ascii_lower(ext))) is .Ok(hc) {
+            return hc
+        }
+    }
+    locale_default
+}
+
+priv fn dtf_set_u_calendar(locale: bintl.Locale, cal: str) -> bintl.Locale {
+    let out: bintl.Locale = locale.clone()
+    let exts: Vec<(str, str)> = []
+    let replaced: bool = false
+    for pair in out.u_extensions {
+        if pair.0 == "ca" {
+            exts.push(("ca", cal.clone()))
+            replaced = true
+        } else {
+            exts.push(pair.clone())
+        }
+    }
+    if !replaced {
+        exts.push(("ca", cal.clone()))
+    }
+    out.u_extensions = exts
+    out
+}
+
+/// Creates a validated ECMA-402 `EcmaDateTimeFormat` for `locale` and `options`.
+pub fn EcmaDateTimeFormat.new(
+    locale: bintl.Locale,
+    options: EcmaDateTimeOptions,
+) -> EcmaDateTimeFormat needs { bintl.LocaleDataProvider, bintl.TimeZoneProvider } fails { bintl.IntlError } {
+    let has_style: bool = options.date_style.is_some() || options.time_style.is_some()
+    if has_style && dtf_has_any_components(options) {
+        fail .InvalidOptions("dateStyle/timeStyle cannot be combined with individual date/time component options")
+    }
+    if options.fractional_second_digits is .Some(fsd) {
+        if fsd < 1u8 || fsd > 3u8 {
+            fail .InvalidOptions("fractionalSecondDigits must be in 1..=3")
+        }
+    }
+
+    let eff: EcmaDateTimeOptions = to_datetime_options(options, .Any, .Date)
+    let territory: str = locale.territory.clone() ?? ""
+
+    let tz_input: str = match eff.time_zone {
+        .Some(tz) => tz
+        .None => bintl.TimeZoneProvider.local_time_zone()
+    }
+    let canonical_tz: str = bintl.TimeZoneProvider.canonicalize_zone(tz_input)?
+
+    let cal: str = match eff.calendar {
+        .Some(c) => dtf_canonical_calendar(c)
+        .None => match locale.u_extension("ca") {
+            .Some(c) => dtf_canonical_calendar(c)
+            .None => dtf_default_calendar(locale.language, territory)
+        }
+    }
+
+    let hc: EcmaHourCycle = dtf_resolve_hour_cycle(locale, territory, eff.hour12, eff.hour_cycle)
+    let syms: ResolvedNumberSymbols = resolve_number_symbols(locale, eff.numbering_system)
+
+    // Expand dateStyle / timeStyle into effective component fields while preserving resolved dateStyle/timeStyle.
+    let weekday: Option<TextStyle> = eff.weekday
+    let era: Option<TextStyle> = eff.era
+    let year: Option<NumericStyle> = eff.year
+    let month: Option<MonthStyle> = eff.month
+    let day: Option<NumericStyle> = eff.day
+    let day_period: Option<TextStyle> = eff.day_period
+    let hour: Option<NumericStyle> = eff.hour
+    let minute: Option<NumericStyle> = eff.minute
+    let second: Option<NumericStyle> = eff.second
+    let fsd: Option<u8> = eff.fractional_second_digits
+    let tzn: Option<ZoneNameStyle> = eff.time_zone_name
+
+    if eff.date_style is .Some(ds) {
+        match ds {
+            .Full => {
+                weekday = .Some(.Long)
+                year = .Some(.Numeric)
+                month = .Some(.Long)
+                day = .Some(.Numeric)
+            }
+            .Long => {
+                year = .Some(.Numeric)
+                month = .Some(.Long)
+                day = .Some(.Numeric)
+            }
+            .Medium => {
+                year = .Some(.Numeric)
+                month = .Some(.Short)
+                day = .Some(.Numeric)
+            }
+            .Short => {
+                let short_2digit: bool = !(locale.language == "zh" || locale.language == "ja" || locale.language == "ko" || locale.language == "sv")
+                year = .Some(if short_2digit { .TwoDigit } else { .Numeric })
+                month = .Some(.Numeric)
+                day = .Some(.Numeric)
+            }
+        }
+    }
+
+    if eff.time_style is .Some(ts) {
+        match ts {
+            .Full => {
+                hour = .Some(.Numeric)
+                minute = .Some(.TwoDigit)
+                second = .Some(.TwoDigit)
+                tzn = .Some(.Long)
+            }
+            .Long => {
+                hour = .Some(.Numeric)
+                minute = .Some(.TwoDigit)
+                second = .Some(.TwoDigit)
+                tzn = .Some(.Short)
+            }
+            .Medium => {
+                hour = .Some(.Numeric)
+                minute = .Some(.TwoDigit)
+                second = .Some(.TwoDigit)
+            }
+            .Short => {
+                hour = .Some(.Numeric)
+                minute = .Some(.TwoDigit)
+            }
+        }
+    }
+
+    let cal_locale: bintl.Locale = dtf_set_u_calendar(locale, cal)
+
+    EcmaDateTimeFormat {
+        locale: cal_locale
+        locale_tag: locale.base_tag()
+        lang: locale.language.clone()
+        territory: territory
+        calendar: cal
+        numbering: syms.numbering
+        decimal_sep: syms.decimal
+        time_zone: canonical_tz
+        hour_cycle: hc
+        date_style: eff.date_style
+        time_style: eff.time_style
+        weekday: weekday
+        era: era
+        year: year
+        month: month
+        day: day
+        day_period: day_period
+        hour: hour
+        minute: minute
+        second: second
+        fractional_second_digits: fsd
+        time_zone_name: tzn
+    }
+}
+
+/// Returns the resolved options of this `EcmaDateTimeFormat`.
+pub fn EcmaDateTimeFormat.resolved_options(fmt: EcmaDateTimeFormat) -> ResolvedDateTimeFormatOptions {
+    let has_hour: bool = fmt.hour.is_some()
+    let hc_opt: Option<EcmaHourCycle> = if has_hour { .Some(fmt.hour_cycle) } else { .None }
+    let h12_opt: Option<bool> = if has_hour {
+        .Some(fmt.hour_cycle is .H11 | .H12)
+    } else {
+        .None
+    }
+    let is_style: bool = fmt.date_style.is_some() || fmt.time_style.is_some()
+    ResolvedDateTimeFormatOptions {
+        locale: fmt.locale_tag.clone()
+        calendar: fmt.calendar.clone()
+        numbering_system: fmt.numbering.name.clone()
+        time_zone: fmt.time_zone.clone()
+        hour_cycle: hc_opt
+        hour12: h12_opt
+        date_style: fmt.date_style
+        time_style: fmt.time_style
+        weekday: if is_style { .None } else { fmt.weekday }
+        era: if is_style { .None } else { fmt.era }
+        year: if is_style { .None } else { fmt.year }
+        month: if is_style { .None } else { fmt.month }
+        day: if is_style { .None } else { fmt.day }
+        day_period: if is_style { .None } else { fmt.day_period }
+        hour: if is_style { .None } else { fmt.hour }
+        minute: if is_style { .None } else { fmt.minute }
+        second: if is_style { .None } else { fmt.second }
+        fractional_second_digits: if is_style { .None } else { fmt.fractional_second_digits }
+        time_zone_name: if is_style { .None } else { fmt.time_zone_name }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Internal date/time rendering helpers
+// ---------------------------------------------------------------------------
+
+priv fn dtf_div_rem_euclid_i64(a: i64, b: i64) -> (i64, i64) {
+    let q: i64 = a / b
+    let r: i64 = a % b
+    if r < 0i64 { (q - 1i64, r + b) } else { (q, r) }
+}
+
+priv fn dtf_pad2_u64(n: u64) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2u64)
+    out.push_byte('0' + ((n / 10u64) % 10u64).to_u8())
+    out.push_byte('0' + (n % 10u64).to_u8())
+    out.to_str() catch { std.Malformed { .. } => "00" }
+}
+
+priv fn dtf_pad3_u32(n: u32) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(3u64)
+    out.push_byte('0' + ((n / 100u32) % 10u32).to_u8())
+    out.push_byte('0' + ((n / 10u32) % 10u32).to_u8())
+    out.push_byte('0' + (n % 10u32).to_u8())
+    out.to_str() catch { std.Malformed { .. } => "000" }
+}
+
+priv fn dtf_format_num_i32(val: i32, style: NumericStyle) -> str {
+    match style {
+        .Numeric => std.text.show<i32>(val)
+        .TwoDigit => {
+            let rem: i64 = dtf_div_rem_euclid_i64(val.to_i64(), 100i64).1
+            dtf_pad2_u64(rem.to_u64())
+        }
+    }
+}
+
+priv fn dtf_format_num_u8(val: u8, style: NumericStyle) -> str {
+    match style {
+        .Numeric => std.text.show<u8>(val)
+        .TwoDigit => dtf_pad2_u64(val.to_u64())
+    }
+}
+
+priv fn dtf_push_literal(mut parts: Vec<FormatPart>, text: str) {
+    if text.is_empty() { return }
+    let n: u64 = parts.len()
+    if n > 0u64 && parts[n - 1u64].kind is .Literal {
+        let merged: str = parts[n - 1u64].value.clone()
+        merged.push(text)
+        parts[n - 1u64].value = merged
+    } else {
+        parts.push(FormatPart.literal(text))
+    }
+}
+
+priv fn dtf_is_cjk(lang: str) -> bool {
+    lang == "zh" || lang == "ja" || lang == "ko"
+}
+
+priv fn dtf_is_all_ascii_alpha(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        if !std.text.is_ascii_alpha(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn dtf_gmt_offset_name(offset_secs: i32, long_fmt: bool) -> str {
+    if offset_secs == 0i32 { return "GMT" }
+    let neg: bool = offset_secs < 0i32
+    let mag: u32 = if neg { (-offset_secs).to_u32() } else { offset_secs.to_u32() }
+    let hh: u32 = mag / 3600u32
+    let mm: u32 = (mag % 3600u32) / 60u32
+    let ss: u32 = mag % 60u32
+    let sign: str = if neg { "-" } else { "+" }
+    if long_fmt {
+        if ss > 0u32 {
+            "GMT${sign}${dtf_pad2_u64(hh.to_u64())}:${dtf_pad2_u64(mm.to_u64())}:${dtf_pad2_u64(ss.to_u64())}"
+        } else {
+            "GMT${sign}${dtf_pad2_u64(hh.to_u64())}:${dtf_pad2_u64(mm.to_u64())}"
+        }
+    } else if ss > 0u32 {
+        "GMT${sign}${std.text.show<u32>(hh)}:${dtf_pad2_u64(mm.to_u64())}:${dtf_pad2_u64(ss.to_u64())}"
+    } else if mm > 0u32 {
+        "GMT${sign}${std.text.show<u32>(hh)}:${dtf_pad2_u64(mm.to_u64())}"
+    } else {
+        "GMT${sign}${std.text.show<u32>(hh)}"
+    }
+}
+
+priv fn dtf_long_zone_name(tz: str, is_dst: bool, generic: bool) -> Option<str> {
+    match tz {
+        "UTC" | "Etc/UTC" => .Some("Coordinated Universal Time")
+        "GMT" | "Etc/GMT" => .Some("Greenwich Mean Time")
+        "America/New_York" | "America/Toronto" | "America/Detroit" => {
+            .Some(if generic { "Eastern Time" } else if is_dst { "Eastern Daylight Time" } else { "Eastern Standard Time" })
+        }
+        "America/Chicago" | "America/Winnipeg" => {
+            .Some(if generic { "Central Time" } else if is_dst { "Central Daylight Time" } else { "Central Standard Time" })
+        }
+        "America/Denver" | "America/Edmonton" => {
+            .Some(if generic { "Mountain Time" } else if is_dst { "Mountain Daylight Time" } else { "Mountain Standard Time" })
+        }
+        "America/Los_Angeles" | "America/Vancouver" => {
+            .Some(if generic { "Pacific Time" } else if is_dst { "Pacific Daylight Time" } else { "Pacific Standard Time" })
+        }
+        "Europe/London" => {
+            .Some(if generic { "United Kingdom Time" } else if is_dst { "British Summer Time" } else { "Greenwich Mean Time" })
+        }
+        "Europe/Berlin" | "Europe/Paris" | "Europe/Rome" | "Europe/Madrid" | "Europe/Zagreb" | "Europe/Zurich" | "Europe/Vienna" | "Europe/Warsaw" | "Europe/Amsterdam" | "Europe/Stockholm" | "Europe/Prague" => {
+            .Some(if generic { "Central European Time" } else if is_dst { "Central European Summer Time" } else { "Central European Standard Time" })
+        }
+        "Asia/Tokyo" => .Some(if generic { "Japan Time" } else { "Japan Standard Time" })
+        "Asia/Shanghai" | "Asia/Hong_Kong" => .Some(if generic { "China Time" } else { "China Standard Time" })
+        "Asia/Seoul" => .Some(if generic { "Korean Time" } else { "Korean Standard Time" })
+        "Asia/Kolkata" => .Some(if generic { "India Time" } else { "India Standard Time" })
+        "Australia/Sydney" | "Australia/Melbourne" => {
+            .Some(if generic { "Australian Eastern Time" } else if is_dst { "Australian Eastern Daylight Time" } else { "Australian Eastern Standard Time" })
+        }
+        _ => .None
+    }
+}
+
+priv fn dtf_short_generic_zone_name(tz: str) -> Option<str> {
+    match tz {
+        "UTC" | "Etc/UTC" => .Some("UTC")
+        "GMT" | "Etc/GMT" => .Some("GMT")
+        "America/New_York" | "America/Toronto" | "America/Detroit" => .Some("ET")
+        "America/Chicago" | "America/Winnipeg" => .Some("CT")
+        "America/Denver" | "America/Edmonton" => .Some("MT")
+        "America/Los_Angeles" | "America/Vancouver" => .Some("PT")
+        "Europe/London" => .Some("UK Time")
+        "Asia/Tokyo" => .Some("Japan Time")
+        "Asia/Kolkata" => .Some("India Time")
+        _ => .None
+    }
+}
+
+priv fn dtf_format_zone_name(tz: str, info: bintl.ZoneOffsetInfo, style: ZoneNameStyle) -> str {
+    let is_utc: bool = tz == "UTC" || tz == "Etc/UTC"
+    match style {
+        .Short => {
+            if is_utc { return "UTC" }
+            if dtf_is_all_ascii_alpha(info.abbrev) { return info.abbrev.clone() }
+            dtf_gmt_offset_name(info.offset_secs, false)
+        }
+        .Long => {
+            if dtf_long_zone_name(tz, info.is_dst, false) is .Some(name) { return name }
+            dtf_gmt_offset_name(info.offset_secs, true)
+        }
+        .ShortOffset => dtf_gmt_offset_name(info.offset_secs, false)
+        .LongOffset => dtf_gmt_offset_name(info.offset_secs, true)
+        .ShortGeneric => {
+            if dtf_short_generic_zone_name(tz) is .Some(name) { return name }
+            if dtf_is_all_ascii_alpha(info.abbrev) { return info.abbrev.clone() }
+            dtf_gmt_offset_name(info.offset_secs, false)
+        }
+        .LongGeneric => {
+            if dtf_long_zone_name(tz, info.is_dst, true) is .Some(name) { return name }
+            dtf_gmt_offset_name(info.offset_secs, true)
+        }
+    }
+}
+
+priv fn dtf_gregorian_era(year: i32, style: TextStyle) -> (str, i32) {
+    if year <= 0i32 {
+        let bce_year: i32 = 1i32 - year
+        let label: str = match style {
+            .Long => "Before Christ"
+            .Short => "BC"
+            .Narrow => "B"
+        }
+        (label, bce_year)
+    } else {
+        let label: str = match style {
+            .Long => "Anno Domini"
+            .Short => "AD"
+            .Narrow => "A"
+        }
+        (label, year)
+    }
+}
+
+priv fn dtf_day_period_text(lang: str, hour: u8, minute: u8, style: TextStyle) -> str {
+    let mins: u32 = hour.to_u32() * 60u32 + minute.to_u32()
+    if lang == "en" {
+        if mins == 0u32 { return "midnight" }
+        if mins == 720u32 { return "noon" }
+        if mins < 360u32 { return if style is .Narrow { "at night" } else { "at night" } }
+        if mins < 720u32 { return "in the morning" }
+        if mins < 1080u32 { return "in the afternoon" }
+        if mins < 1260u32 { return "in the evening" }
+        return "at night"
+    }
+    if hour < 12u8 { "AM" } else { "PM" }
+}
+
+priv fn dtf_narrow_text(name: str) -> str {
+    if name.is_empty() { return "" }
+    // Strip CJK weekday prefixes (`星期`, `周`, `週`) and parentheses.
+    let s: str = name.clone()
+    if s.starts_with("星期") {
+        let rest: view str = s[6u64..]
+        s = rest.to_owned()
+    } else if s.starts_with("周") || s.starts_with("週") {
+        let rest: view str = s[3u64..]
+        s = rest.to_owned()
+    } else if s.starts_with("(") && s.len() > 1u64 {
+        let rest: view str = s[1u64..]
+        s = rest.to_owned()
+    }
+    if s.is_empty() { return "" }
+    let dec: std.text.Decoded = std.text.decode_char(s, 0u64)
+    std.text.from_scalar(dec.c)
+}
+
+/// Date field order (`0` = MDY, `1` = DMY, `2` = YMD).
+priv fn dtf_date_order(lang: str, territory: str) -> u8 {
+    if lang == "zh" || lang == "ja" || lang == "ko" || lang == "sv" || lang == "hu" || lang == "lt" || lang == "fa" {
+        return 2u8
+    }
+    if lang == "en" && (territory.is_empty() || territory == "US" || territory == "PH") {
+        return 0u8
+    }
+    1u8
+}
+
+priv fn dtf_numeric_date_sep(lang: str, territory: str) -> str {
+    match lang {
+        "de" | "hr" | "sr" | "bs" | "sl" | "cs" | "sk" | "pl" | "ru" | "uk" | "fi" | "nb" | "nn" | "no" | "da" | "tr" | "et" | "bg" | "ro" => "."
+        "sv" | "nl" => "-"
+        "ko" => ". "
+        _ => if lang == "en" && territory == "CA" { "-" } else { "/" }
+    }
+}
+
+/// Strips trailing separators (`/`, `-`, `,`, space) from CJK literal tail after field rendering.
+priv fn dtf_trim_cjk_trailing_sep(mut parts: Vec<FormatPart>) {
+    let n: u64 = parts.len()
+    if n == 0u64 { return }
+    if !(parts[n - 1u64].kind is .Literal) { return }
+    let s: str = parts[n - 1u64].value.clone()
+    let end: u64 = s.len()
+    while end > 0u64 {
+        let b: u8 = s.byte(end - 1u64)
+        if b == ' ' || b == '/' || b == '-' || b == ',' {
+            end -= 1u64
+        } else {
+            break
+        }
+    }
+    if end == 0u64 {
+        parts.truncate(n - 1u64)
+    } else if end < s.len() {
+        let kept: view str = s[0u64..end]
+        parts[n - 1u64].value = kept.to_owned()
+    }
+}
+
+priv fn dtf_render_date_parts(
+    fmt: EcmaDateTimeFormat,
+    dt: bintl.DateTime,
+    cal_opt: Option<bintl.CalendarDate>,
+) -> Vec<FormatPart> needs { bintl.LocaleDataProvider } {
+    let parts: Vec<FormatPart> = []
+    let has_ymd: bool = fmt.year.is_some() || fmt.month.is_some() || fmt.day.is_some() || fmt.era.is_some()
+
+    let is_non_greg: bool = cal_opt.is_some()
+    let eff_year: i32 = match cal_opt {
+        .Some(cd) => cd.year
+        .None => dt.year
+    }
+    let eff_month: u8 = match cal_opt {
+        .Some(cd) => cd.month
+        .None => dt.month
+    }
+    let eff_day: u8 = match cal_opt {
+        .Some(cd) => cd.day
+        .None => dt.day
+    }
+    let is_cjk: bool = dtf_is_cjk(fmt.lang)
+    let text_month: bool = fmt.month is .Some(.Long) | .Some(.Short) | .Some(.Narrow)
+    let standalone_month: bool = fmt.month.is_some() && fmt.day.is_none()
+    let order: u8 = dtf_date_order(fmt.lang, fmt.territory)
+
+    // Determine ordered date field tokens (`0` = Year, `1` = Month, `2` = Day).
+    let field_order: [u8; 3] = if order == 2u8 {
+        [0u8, 1u8, 2u8]
+    } else if order == 0u8 {
+        [1u8, 2u8, 0u8]
+    } else {
+        [2u8, 1u8, 0u8]
+    }
+
+    // Build present Y/M/D fields list.
+    let present: Vec<u8> = []
+    for f in field_order {
+        if f == 0u8 && fmt.year.is_some() { present.push(0u8) }
+        if f == 1u8 && fmt.month.is_some() { present.push(1u8) }
+        if f == 2u8 && fmt.day.is_some() { present.push(2u8) }
+    }
+
+    // Prepare era string & adjusted year if era is shown (or non-Gregorian full/year-only).
+    let era_str: Option<str> = .None
+    let display_year: i32 = eff_year
+    if fmt.era is .Some(es) {
+        match cal_opt {
+            .Some(cd) => {
+                if !cd.era.is_empty() { era_str = .Some(cd.era.clone()) }
+            }
+            .None => {
+                let (el, ay): (str, i32) = dtf_gregorian_era(eff_year, es)
+                era_str = .Some(el)
+                display_year = ay
+            }
+        }
+    } else if cal_opt is .Some(cd) {
+        if !cd.era.is_empty() && fmt.year.is_some() && (fmt.date_style is .Some(.Full) || present.len() == 1u64 || cd.calendar == "japanese" || cd.calendar == "roc") {
+            era_str = .Some(cd.era.clone())
+        }
+    }
+
+    let num_sep: str = dtf_numeric_date_sep(fmt.lang, fmt.territory)
+
+    // Render ordered Y/M/D fields.
+    for idx in 0u64..present.len() {
+        let f: u8 = present[idx]
+        let is_last: bool = idx + 1u64 == present.len()
+        if f == 0u8 {
+            // Year (with optional RelatedYear for cyclic calendars like Chinese/Dangi).
+            let y_style: NumericStyle = fmt.year ?? .Numeric
+            if cal_opt is .Some(cd) {
+                if cd.related_iso_year is .Some(ry) {
+                    let y_text: str = translate_digits(dtf_format_num_i32(ry, y_style), fmt.numbering)
+                    parts.push(FormatPart.new(.RelatedYear, y_text))
+                } else {
+                    if era_str is .Some(es) && (cd.calendar == "buddhist" || cd.calendar == "japanese" || cd.calendar == "roc") {
+                        parts.push(FormatPart.new(.Era, es))
+                        if cd.calendar != "japanese" { dtf_push_literal(mut parts, " ") }
+                        era_str = .None
+                    }
+                    let y_text: str = translate_digits(dtf_format_num_i32(display_year, y_style), fmt.numbering)
+                    parts.push(FormatPart.new(.Year, y_text))
+                }
+            } else {
+                let y_text: str = translate_digits(dtf_format_num_i32(display_year, y_style), fmt.numbering)
+                parts.push(FormatPart.new(.Year, y_text))
+            }
+            if era_str is .Some(es) {
+                dtf_push_literal(mut parts, " ")
+                parts.push(FormatPart.new(.Era, es))
+                era_str = .None
+            }
+            if is_cjk {
+                if text_month || present.len() == 1u64 {
+                    let unit: str = if fmt.lang == "ko" { "년 " } else { "年" }
+                    dtf_push_literal(mut parts, unit)
+                } else if !is_last {
+                    dtf_push_literal(mut parts, num_sep)
+                }
+            } else if !is_last {
+                dtf_push_literal(mut parts, if text_month { " " } else { num_sep })
+            }
+        } else if f == 1u8 {
+            // Month
+            let m_style: MonthStyle = fmt.month ?? .Numeric
+            let m_text: str = match m_style {
+                .Numeric => {
+                    let s: str = translate_digits(dtf_format_num_u8(eff_month, .Numeric), fmt.numbering)
+                    if cal_opt is .Some(cd) && cd.is_leap_month { "bis $s" } else { s }
+                }
+                .TwoDigit => {
+                    let s: str = translate_digits(dtf_format_num_u8(eff_month, .TwoDigit), fmt.numbering)
+                    if cal_opt is .Some(cd) && cd.is_leap_month { "bis $s" } else { s }
+                }
+                .Long => match cal_opt {
+                    .Some(cd) => if !cd.month_name_long.is_empty() { cd.month_name_long.clone() } else { bintl.LocaleDataProvider.month_name(fmt.lang, eff_month, 1u8, standalone_month) }
+                    .None => bintl.LocaleDataProvider.month_name(fmt.lang, eff_month, 1u8, standalone_month)
+                }
+                .Short => match cal_opt {
+                    .Some(cd) => if !cd.month_name_short.is_empty() { cd.month_name_short.clone() } else { bintl.LocaleDataProvider.month_name(fmt.lang, eff_month, 0u8, standalone_month) }
+                    .None => bintl.LocaleDataProvider.month_name(fmt.lang, eff_month, 0u8, standalone_month)
+                }
+                .Narrow => match cal_opt {
+                    .Some(cd) => if !cd.month_name_narrow.is_empty() { cd.month_name_narrow.clone() } else { dtf_narrow_text(bintl.LocaleDataProvider.month_name(fmt.lang, eff_month, 0u8, standalone_month)) }
+                    .None => {
+                        let raw: str = bintl.LocaleDataProvider.month_name(fmt.lang, eff_month, 2u8, standalone_month)
+                        if raw.is_empty() {
+                            dtf_narrow_text(bintl.LocaleDataProvider.month_name(fmt.lang, eff_month, 0u8, standalone_month))
+                        } else {
+                            raw
+                        }
+                    }
+                }
+            }
+            parts.push(FormatPart.new(.Month, m_text))
+            if is_cjk {
+                if !text_month && fmt.lang == "ja" {
+                    if !is_last { dtf_push_literal(mut parts, num_sep) }
+                } else if !text_month && fmt.lang == "ko" {
+                    dtf_push_literal(mut parts, ". ")
+                } else if !text_month && fmt.lang == "zh" {
+                    if !is_last { dtf_push_literal(mut parts, num_sep) }
+                } else if text_month {
+                    // CJK text month names from CLDR already include `月` / `월` in `bintl` data.
+                    if fmt.lang == "ko" && !is_last { dtf_push_literal(mut parts, " ") }
+                }
+            } else if !is_last {
+                if text_month {
+                    let sep: str = if order == 1u8 && (fmt.lang == "es" || fmt.lang == "pt") && m_style is .Long {
+                        " de "
+                    } else {
+                        " "
+                    }
+                    dtf_push_literal(mut parts, sep)
+                } else {
+                    dtf_push_literal(mut parts, num_sep)
+                }
+            }
+        } else {
+            // Day
+            let d_style: NumericStyle = fmt.day ?? .Numeric
+            let d_text: str = translate_digits(dtf_format_num_u8(eff_day, d_style), fmt.numbering)
+            parts.push(FormatPart.new(.Day, d_text))
+            if is_cjk {
+                if text_month {
+                    dtf_push_literal(mut parts, if fmt.lang == "ko" { "일" } else { "日" })
+                } else if fmt.lang == "ko" {
+                    dtf_push_literal(mut parts, ".")
+                }
+            } else if !is_last {
+                if text_month {
+                    let sep: str = if order == 0u8 {
+                        ", "
+                    } else if fmt.lang == "de" || fmt.lang == "hr" {
+                        ". "
+                    } else if (fmt.lang == "es" || fmt.lang == "pt") && fmt.month is .Some(.Long) {
+                        " de "
+                    } else {
+                        " "
+                    }
+                    dtf_push_literal(mut parts, sep)
+                } else {
+                    dtf_push_literal(mut parts, num_sep)
+                }
+            }
+        }
+    }
+
+    // If `era` was requested without `year`, emit it directly.
+    if era_str is .Some(es) {
+        parts.push(FormatPart.new(.Era, es))
+    }
+
+    // CJK trailing-unit / trailing-separator cleanup (`2026/10/` -> `2026/10`, `2026년 10월 ` -> `2026년 10월`).
+    if is_cjk && has_ymd {
+        dtf_trim_cjk_trailing_sep(mut parts)
+    }
+
+    // Suppress unused variable warning for `is_non_greg`.
+    let _ = is_non_greg
+
+    // Weekday attachment.
+    if fmt.weekday is .Some(ws) {
+        let wd: u8 = bintl.day_of_week(dt.year, dt.month, dt.day)
+        let w_width: u8 = match ws {
+            .Long => 1u8
+            .Short => 0u8
+            .Narrow => 2u8
+        }
+        let w_name: str = if w_width == 2u8 {
+            dtf_narrow_text(bintl.LocaleDataProvider.weekday_name(fmt.lang, wd, 0u8, false))
+        } else {
+            bintl.LocaleDataProvider.weekday_name(fmt.lang, wd, w_width, false)
+        }
+        let wd_part: FormatPart = FormatPart.new(.Weekday, w_name)
+        if parts.is_empty() {
+            parts.push(wd_part)
+        } else if is_cjk {
+            if fmt.lang == "ko" { dtf_push_literal(mut parts, " ") }
+            parts.push(wd_part)
+        } else {
+            let out: Vec<FormatPart> = Vec.with_capacity<FormatPart>(parts.len() + 2u64)
+            out.push(wd_part)
+            let wsep: str = if fmt.lang == "fr" { " " } else { ", " }
+            dtf_push_literal(mut out, wsep)
+            std.Vec.append_move(mut out, move parts)
+            return out
+        }
+    }
+
+    parts
+}
+
+priv fn dtf_render_time_parts(
+    fmt: EcmaDateTimeFormat,
+    dt: bintl.DateTime,
+    ms_part: u32,
+    tz_info: bintl.ZoneOffsetInfo,
+) -> Vec<FormatPart> needs { bintl.LocaleDataProvider } {
+    let parts: Vec<FormatPart> = []
+    let twelve: bool = fmt.hour_cycle is .H11 | .H12
+    let clock: Vec<FormatPart> = []
+
+    if fmt.hour is .Some(hs) {
+        let h: u8 = dt.hour
+        let h_val: u8 = match fmt.hour_cycle {
+            .H23 => h
+            .H24 => if h == 0u8 { 24u8 } else { h }
+            .H12 => if h % 12u8 == 0u8 { 12u8 } else { h % 12u8 }
+            .H11 => h % 12u8
+        }
+        let pad: bool = hs is .TwoDigit || (!twelve && fmt.minute.is_some() && fmt.lang != "ja")
+        let raw_h: str = if pad { dtf_pad2_u64(h_val.to_u64()) } else { std.text.show<u8>(h_val) }
+        clock.push(FormatPart.new(.Hour, translate_digits(raw_h, fmt.numbering)))
+    }
+
+    if fmt.minute is .Some(ms) {
+        if !clock.is_empty() { dtf_push_literal(mut clock, ":") }
+        let raw_m: str = if fmt.hour.is_some() { dtf_pad2_u64(dt.minute.to_u64()) } else { dtf_format_num_u8(dt.minute, ms) }
+        clock.push(FormatPart.new(.Minute, translate_digits(raw_m, fmt.numbering)))
+    }
+
+    if fmt.second is .Some(ss) {
+        if !clock.is_empty() { dtf_push_literal(mut clock, ":") }
+        let raw_s: str = if fmt.minute.is_some() { dtf_pad2_u64(dt.second.to_u64()) } else { dtf_format_num_u8(dt.second, ss) }
+        clock.push(FormatPart.new(.Second, translate_digits(raw_s, fmt.numbering)))
+    }
+
+    if fmt.fractional_second_digits is .Some(fsd) {
+        if !clock.is_empty() { dtf_push_literal(mut clock, fmt.decimal_sep) }
+        let digits3: str = dtf_pad3_u32(ms_part)
+        let slice_len: u64 = if fsd > 3u8 { 3u64 } else { fsd.to_u64() }
+        let frac_v: view str = digits3[0u64..slice_len]
+        clock.push(FormatPart.new(.FractionalSecond, translate_digits(frac_v.to_owned(), fmt.numbering)))
+    }
+
+    if clock.is_empty() {
+        if fmt.day_period is .Some(dp) {
+            parts.push(FormatPart.new(.DayPeriod, dtf_day_period_text(fmt.lang, dt.hour, dt.minute, dp)))
+        }
+        if fmt.time_zone_name is .Some(tzn) {
+            if !parts.is_empty() { dtf_push_literal(mut parts, " ") }
+            let zn: str = translate_digits(dtf_format_zone_name(fmt.time_zone, tz_info, tzn), fmt.numbering)
+            parts.push(FormatPart.new(.TimeZoneName, zn))
+        }
+        return parts
+    }
+
+    if fmt.day_period is .Some(dp) {
+        std.Vec.append_move(mut parts, move clock)
+        dtf_push_literal(mut parts, " ")
+        parts.push(FormatPart.new(.DayPeriod, dtf_day_period_text(fmt.lang, dt.hour, dt.minute, dp)))
+    } else if twelve && fmt.hour.is_some() {
+        let period_str: str = bintl.LocaleDataProvider.day_period(fmt.lang, dt.hour >= 12u8, 0u8)
+        let period_first: bool = fmt.lang == "zh" || fmt.lang == "ko"
+        let period_sep: str = if fmt.lang == "ja" || fmt.lang == "zh" || fmt.lang == "ko" || fmt.lang == "fr" || fmt.lang == "hr" || fmt.lang == "ru" {
+            " "
+        } else {
+            "\u{202f}"
+        }
+        if period_first {
+            parts.push(FormatPart.new(.DayPeriod, period_str))
+            dtf_push_literal(mut parts, period_sep)
+            std.Vec.append_move(mut parts, move clock)
+        } else {
+            std.Vec.append_move(mut parts, move clock)
+            dtf_push_literal(mut parts, period_sep)
+            parts.push(FormatPart.new(.DayPeriod, period_str))
+        }
+    } else {
+        std.Vec.append_move(mut parts, move clock)
+    }
+
+    if fmt.time_zone_name is .Some(tzn) {
+        dtf_push_literal(mut parts, " ")
+        let zn: str = translate_digits(dtf_format_zone_name(fmt.time_zone, tz_info, tzn), fmt.numbering)
+        parts.push(FormatPart.new(.TimeZoneName, zn))
+    }
+
+    parts
+}
+
+priv fn dtf_resolve_instant(
+    fmt: EcmaDateTimeFormat,
+    ms: f64,
+) -> (i64, bintl.DateTime, u32, bintl.ZoneOffsetInfo, Option<bintl.CalendarDate>) needs { bintl.CalendarSystem, bintl.TimeZoneProvider } fails { bintl.IntlError } {
+    let .Some(clipped) = time_clip(ms) else {
+        fail .InvalidDateTime("timestamp is outside ECMA-262 TimeClip range (±8.64e15 ms)")
+    }
+    let (unix_secs, sub_ms): (i64, i64) = dtf_div_rem_euclid_i64(clipped, 1000i64)
+    let tz_info: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset(fmt.time_zone, unix_secs)?
+    let local_dt: bintl.DateTime = bintl.DateTime.from_unix_millis(clipped, tz_info.offset_secs)?
+    let cal_opt: Option<bintl.CalendarDate> = if fmt.calendar != "gregory" && fmt.calendar != "iso8601" {
+        bintl.CalendarSystem.project_calendar_date(fmt.locale, local_dt)?
+    } else {
+        .None
+    }
+    (clipped, local_dt, sub_ms.to_u32(), tz_info, cal_opt)
+}
+
+priv fn dtf_glue_str(fmt: EcmaDateTimeFormat) -> str needs { bintl.LocaleDataProvider } {
+    let len_id: u8 = match fmt.date_style {
+        .Some(.Full) | .Some(.Long) => 2u8
+        .Some(.Medium) => 1u8
+        _ => 0u8
+    }
+    let glue: str = bintl.LocaleDataProvider.datetime_glue(fmt.lang, len_id)
+    // Extract literal between `{d}` and `{t}`.
+    let d_pos: u64 = glue.find("{d}") catch { NotFound { .. } => return ", " }
+    let t_pos: u64 = glue.find("{t}") catch { NotFound { .. } => return ", " }
+    let after_d: u64 = d_pos + 3u64
+    if after_d <= t_pos {
+        let mid: view str = glue[after_d..t_pos]
+        mid.to_owned()
+    } else {
+        ", "
+    }
+}
+
+/// Formats `ms` (milliseconds since Unix epoch, clipped via `TimeClip`) into ECMA-402 `FormatPart`s.
+pub fn EcmaDateTimeFormat.format_to_parts(
+    fmt: EcmaDateTimeFormat,
+    ms: f64,
+) -> Vec<FormatPart> needs { bintl.CalendarSystem, bintl.LocaleDataProvider, bintl.TimeZoneProvider } fails { bintl.IntlError } {
+    let (_, local_dt, ms_part, tz_info, cal_opt): (i64, bintl.DateTime, u32, bintl.ZoneOffsetInfo, Option<bintl.CalendarDate>) = dtf_resolve_instant(fmt, ms)?
+    let date_parts: Vec<FormatPart> = dtf_render_date_parts(fmt, local_dt, cal_opt)
+    let time_parts: Vec<FormatPart> = dtf_render_time_parts(fmt, local_dt, ms_part, tz_info)
+
+    let out: Vec<FormatPart> = Vec.with_capacity<FormatPart>(date_parts.len() + time_parts.len() + 1u64)
+    let has_date: bool = !date_parts.is_empty()
+    let has_time: bool = !time_parts.is_empty()
+    std.Vec.append_move(mut out, move date_parts)
+    if has_date && has_time {
+        dtf_push_literal(mut out, dtf_glue_str(fmt))
+    }
+    std.Vec.append_move(mut out, move time_parts)
+    out
+}
+
+/// Formats `ms` (milliseconds since Unix epoch) into a localized string (derived from `format_to_parts`).
+pub fn EcmaDateTimeFormat.format(
+    fmt: EcmaDateTimeFormat,
+    ms: f64,
+) -> str needs { bintl.CalendarSystem, bintl.LocaleDataProvider, bintl.TimeZoneProvider } fails { bintl.IntlError } {
+    parts_to_str(fmt.format_to_parts(ms)?)
+}
+
+/// Convenience wrapper formatting an `i64` Unix millisecond timestamp.
+pub fn EcmaDateTimeFormat.format_unix_ms(
+    fmt: EcmaDateTimeFormat,
+    ms: i64,
+) -> str needs { bintl.CalendarSystem, bintl.LocaleDataProvider, bintl.TimeZoneProvider } fails { bintl.IntlError } {
+    fmt.format(ms.to_f64())?
+}
+
+priv fn dtf_parts_equal(a: [FormatPart], b: [FormatPart]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if a[i].kind != b[i].kind || a[i].value != b[i].value {
+            return false
+        }
+    }
+    true
+}
+
+priv fn dtf_tag_parts(parts: [FormatPart], src: RangeSource) -> Vec<FormatPart> {
+    let out: Vec<FormatPart> = Vec.with_capacity<FormatPart>(parts.len())
+    for p in parts {
+        out.push(FormatPart {
+            kind: p.kind
+            value: p.value.clone()
+            unit: p.unit.clone()
+            source: .Some(src)
+        })
+    }
+    out
+}
+
+/// Formats a date/time range `[start_ms, end_ms]` into ECMA-402 `FormatPart`s tagged with
+/// `RangeSource` (`Shared`, `StartRange`, `EndRange`). Collapses identical formatted endpoints
+/// into all-`Shared` parts and shares matching date prefixes and/or dayPeriod/zone suffixes.
+pub fn EcmaDateTimeFormat.format_range_to_parts(
+    fmt: EcmaDateTimeFormat,
+    start_ms: f64,
+    end_ms: f64,
+) -> Vec<FormatPart> needs { bintl.CalendarSystem, bintl.LocaleDataProvider, bintl.TimeZoneProvider } fails { bintl.IntlError } {
+    let (s_clip, s_dt, s_sub, s_tz, s_cal): (i64, bintl.DateTime, u32, bintl.ZoneOffsetInfo, Option<bintl.CalendarDate>) = dtf_resolve_instant(fmt, start_ms)?
+    let (e_clip, e_dt, e_sub, e_tz, e_cal): (i64, bintl.DateTime, u32, bintl.ZoneOffsetInfo, Option<bintl.CalendarDate>) = dtf_resolve_instant(fmt, end_ms)?
+    if s_clip > e_clip {
+        fail .InvalidDateTime("formatRange start date must not be after end date")
+    }
+
+    let s_date: Vec<FormatPart> = dtf_render_date_parts(fmt, s_dt, s_cal)
+    let e_date: Vec<FormatPart> = dtf_render_date_parts(fmt, e_dt, e_cal)
+    let s_time: Vec<FormatPart> = dtf_render_time_parts(fmt, s_dt, s_sub, s_tz)
+    let e_time: Vec<FormatPart> = dtf_render_time_parts(fmt, e_dt, e_sub, e_tz)
+
+    let s_full: Vec<FormatPart> = []
+    for p in s_date { s_full.push(p.clone()) }
+    if !s_date.is_empty() && !s_time.is_empty() { dtf_push_literal(mut s_full, dtf_glue_str(fmt)) }
+    for p in s_time { s_full.push(p.clone()) }
+
+    let e_full: Vec<FormatPart> = []
+    for p in e_date { e_full.push(p.clone()) }
+    if !e_date.is_empty() && !e_time.is_empty() { dtf_push_literal(mut e_full, dtf_glue_str(fmt)) }
+    for p in e_time { e_full.push(p.clone()) }
+
+    if dtf_parts_equal(s_full, e_full) {
+        return dtf_tag_parts(s_full, .Shared)
+    }
+
+    let sep: str = bintl.LocaleDataProvider.date_range_separator(fmt.lang)
+
+    // Case 1: Identical date part + differing time part (share date prefix and trailing AM/PM/zone suffix).
+    if !s_date.is_empty() && !s_time.is_empty() && dtf_parts_equal(s_date, e_date) {
+        // Find shared suffix in time parts (e.g. `\u{202f}AM` and/or ` UTC`).
+        let shared_suf: u64 = 0u64
+        let sl: u64 = s_time.len()
+        let el: u64 = e_time.len()
+        while shared_suf < sl && shared_suf < el {
+            let sp: FormatPart = s_time[sl - 1u64 - shared_suf]
+            let ep: FormatPart = e_time[el - 1u64 - shared_suf]
+            if sp.kind == ep.kind && sp.value == ep.value && (sp.kind is .DayPeriod | .TimeZoneName | .Literal) {
+                shared_suf += 1u64
+            } else {
+                break
+            }
+        }
+        let out: Vec<FormatPart> = []
+        let shared_date: Vec<FormatPart> = dtf_tag_parts(s_date, .Shared)
+        std.Vec.append_move(mut out, move shared_date)
+        out.push(FormatPart.with_source(.Literal, dtf_glue_str(fmt), .Shared))
+        for i in 0u64..(sl - shared_suf) {
+            let p: FormatPart = s_time[i]
+            out.push(FormatPart { kind: p.kind, value: p.value.clone(), unit: p.unit.clone(), source: .Some(.StartRange) })
+        }
+        out.push(FormatPart.with_source(.Literal, sep, .Shared))
+        for i in 0u64..(el - shared_suf) {
+            let p: FormatPart = e_time[i]
+            out.push(FormatPart { kind: p.kind, value: p.value.clone(), unit: p.unit.clone(), source: .Some(.EndRange) })
+        }
+        for i in (sl - shared_suf)..sl {
+            let p: FormatPart = s_time[i]
+            out.push(FormatPart { kind: p.kind, value: p.value.clone(), unit: p.unit.clone(), source: .Some(.Shared) })
+        }
+        return out
+    }
+
+    // Case 2: Pure date range with shared prefix and/or suffix (e.g. `Jan 10 – 15, 2026`).
+    if s_time.is_empty() && e_time.is_empty() && s_full.len() == e_full.len() {
+        let n: u64 = s_full.len()
+        let first_diff: u64 = 0u64
+        while first_diff < n && s_full[first_diff].kind == e_full[first_diff].kind && s_full[first_diff].value == e_full[first_diff].value {
+            first_diff += 1u64
+        }
+        let last_diff: u64 = n
+        while last_diff > first_diff && s_full[last_diff - 1u64].kind == e_full[last_diff - 1u64].kind && s_full[last_diff - 1u64].value == e_full[last_diff - 1u64].value {
+            last_diff -= 1u64
+        }
+        // Only collapse when the differing span is a single field (e.g. only day differs in same month/year).
+        if last_diff == first_diff + 1u64 && !(s_full[first_diff].kind is .Literal) {
+            let out: Vec<FormatPart> = Vec.with_capacity<FormatPart>(n + 2u64)
+            for i in 0u64..first_diff {
+                let p: FormatPart = s_full[i]
+                out.push(FormatPart { kind: p.kind, value: p.value.clone(), unit: p.unit.clone(), source: .Some(.Shared) })
+            }
+            let sp: FormatPart = s_full[first_diff]
+            out.push(FormatPart { kind: sp.kind, value: sp.value.clone(), unit: sp.unit.clone(), source: .Some(.StartRange) })
+            out.push(FormatPart.with_source(.Literal, sep, .Shared))
+            let ep: FormatPart = e_full[first_diff]
+            out.push(FormatPart { kind: ep.kind, value: ep.value.clone(), unit: ep.unit.clone(), source: .Some(.EndRange) })
+            for i in last_diff..n {
+                let p: FormatPart = s_full[i]
+                out.push(FormatPart { kind: p.kind, value: p.value.clone(), unit: p.unit.clone(), source: .Some(.Shared) })
+            }
+            return out
+        }
+    }
+
+    // General case: full startRange + shared range separator + full endRange.
+    let out: Vec<FormatPart> = Vec.with_capacity<FormatPart>(s_full.len() + e_full.len() + 1u64)
+    let start_tagged: Vec<FormatPart> = dtf_tag_parts(s_full, .StartRange)
+    let end_tagged: Vec<FormatPart> = dtf_tag_parts(e_full, .EndRange)
+    std.Vec.append_move(mut out, move start_tagged)
+    out.push(FormatPart.with_source(.Literal, sep, .Shared))
+    std.Vec.append_move(mut out, move end_tagged)
+    out
+}
+
+/// Formats a date/time range into a localized string (derived directly from `format_range_to_parts`).
+pub fn EcmaDateTimeFormat.format_range(
+    fmt: EcmaDateTimeFormat,
+    start_ms: f64,
+    end_ms: f64,
+) -> str needs { bintl.CalendarSystem, bintl.LocaleDataProvider, bintl.TimeZoneProvider } fails { bintl.IntlError } {
+    parts_to_str(fmt.format_range_to_parts(start_ms, end_ms)?)
+}

@@ -1,0 +1,661 @@
+namespace bintl_locales_full
+
+/// Plural-indexed string table (`0=Zero, 1=One, 2=Two, 3=Few, 4=Many, 5=Other`).
+priv struct PluralStrings {
+    zero: Option<str>
+    one: Option<str>
+    two: Option<str>
+    few: Option<str>
+    many: Option<str>
+    other: str
+}
+
+/// Scoped display-name entry across `long`/`short`/`narrow` widths.
+priv struct DisplayEntry {
+    long_name: str
+    short_name: Option<str>
+    narrow_name: Option<str>
+}
+
+/// Fully merged core formatting data for a single locale (after parent-chain delta merge).
+priv struct DecodedCore {
+    symbols: bintl.NumberSymbols
+    accounting_pattern: Option<str>
+    currency_symbols: Map<str, (str, str)>
+    currency_names: Map<str, PluralStrings>
+    compact_rules: Map<u8, (u8, PluralStrings)>
+    unit_patterns: Map<u32, PluralStrings>
+    months: Map<u8, Vec<str>>
+    weekdays: Map<u8, Vec<str>>
+    day_periods: Vec<str>
+    date_patterns: Map<u8, str>
+    time_patterns: Map<u8, str>
+    glues: Vec<str>
+    range_sep: str
+    default_hour_cycle: u8
+    relative_patterns: Map<u8, PluralStrings>
+    relative_auto: Map<u16, str>
+    list_patterns: Map<u8, bintl.ListPattern>
+}
+
+/// Fully merged scoped `DisplayNames` data for a single locale (Stream 2).
+priv struct DecodedDisplay {
+    entries: Map<u32, DisplayEntry>
+}
+
+/// Index row inside a standalone binary locale pack (`FromPack`).
+priv struct PackLocaleEntry {
+    tag: str
+    parent_idx: u16
+    core_chunk: u8
+    core_slot: u8
+    disp_chunk: u8
+    disp_slot: u8
+}
+
+/// Compressed chunk span inside a standalone binary locale pack (`FromPack`).
+@derive(Copy, Eq)
+priv struct PackChunkSpan {
+    offset: u64
+    comp_len: u64
+    raw_len: u64
+}
+
+/// Parsed index & raw backing bytes for `LocaleDataProvider.FromPack`.
+priv struct ParsedPack {
+    valid: bool
+    bytes: Vec<u8>
+    locales: Vec<PackLocaleEntry>
+    core_chunks: Vec<PackChunkSpan>
+    disp_chunks: Vec<PackChunkSpan>
+}
+
+priv fn pick_plural_string(p: PluralStrings, plural: u8) -> str {
+    match plural {
+        0u8 => p.zero.clone() ?? p.other.clone()
+        1u8 => p.one.clone() ?? p.other.clone()
+        2u8 => p.two.clone() ?? p.other.clone()
+        3u8 => p.few.clone() ?? p.other.clone()
+        4u8 => p.many.clone() ?? p.other.clone()
+        _ => p.other.clone()
+    }
+}
+
+priv fn pick_display_entry(e: DisplayEntry, width: u8) -> str {
+    if width == 2u8 {
+        if e.narrow_name is .Some(n) { return n.clone() }
+        if e.short_name is .Some(s) { return s.clone() }
+        return e.long_name.clone()
+    }
+    if width == 1u8 {
+        if e.short_name is .Some(s) { return s.clone() }
+        return e.long_name.clone()
+    }
+    e.long_name.clone()
+}
+
+priv fn empty_decoded_core() -> DecodedCore {
+    DecodedCore {
+        symbols: bintl.number_symbols("root", "")
+        accounting_pattern: .None
+        currency_symbols: Map.new()
+        currency_names: Map.new()
+        compact_rules: Map.new()
+        unit_patterns: Map.new()
+        months: Map.new()
+        weekdays: Map.new()
+        day_periods: ["AM", "PM", "AM", "PM", "AM", "PM"]
+        date_patterns: Map.new()
+        time_patterns: Map.new()
+        glues: ["{d}, {t}", "{d}, {t}", "{d} at {t}"]
+        range_sep: "\u{2009}–\u{2009}"
+        default_hour_cycle: 12u8
+        relative_patterns: Map.new()
+        relative_auto: Map.new()
+        list_patterns: Map.new()
+    }
+}
+
+priv fn empty_decoded_display() -> DecodedDisplay {
+    DecodedDisplay {
+        entries: Map.new()
+    }
+}
+
+priv fn read_u8_at(buf: [u8], mut pos: u64, limit: u64) -> Option<u8> {
+    if pos >= limit { return .None }
+    let v: u8 = buf[pos]
+    pos += 1u64
+    .Some(v)
+}
+
+priv fn read_u16_le(buf: [u8], mut pos: u64, limit: u64) -> Option<u16> {
+    if pos + 2u64 > limit { return .None }
+    let b0: u16 = buf[pos].to_u16()
+    let b1: u16 = buf[pos + 1u64].to_u16()
+    pos += 2u64
+    .Some(b0 | (b1 << 8u16))
+}
+
+priv fn read_u32_le(buf: [u8], mut pos: u64, limit: u64) -> Option<u32> {
+    if pos + 4u64 > limit { return .None }
+    let b0: u32 = buf[pos].to_u32()
+    let b1: u32 = buf[pos + 1u64].to_u32()
+    let b2: u32 = buf[pos + 2u64].to_u32()
+    let b3: u32 = buf[pos + 3u64].to_u32()
+    pos += 4u64
+    .Some(b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32))
+}
+
+priv fn read_uvarint(buf: [u8], mut pos: u64, limit: u64) -> Option<u64> {
+    let result: u64 = 0u64
+    let shift: u64 = 0u64
+    while pos < limit {
+        let b: u8 = buf[pos]
+        pos += 1u64
+        if shift >= 63u64 { return .None }
+        result = result | ((b & 0x7fu8).to_u64() << shift)
+        if (b & 0x80u8) == 0u8 {
+            return .Some(result)
+        }
+        shift += 7u64
+    }
+    .None
+}
+
+priv fn read_utf8_len(buf: [u8], mut pos: u64, limit: u64, n: u64) -> Option<str> {
+    if n > limit - pos { return .None }
+    let slice: [u8] = buf[pos..(pos + n)]
+    pos += n
+    let parsed: Result<str, std.Malformed> = try std.text.from_utf8_slice(slice)
+    parsed.ok()
+}
+
+priv fn read_vstr(buf: [u8], mut pos: u64, limit: u64) -> Option<str> {
+    let .Some(n) = read_uvarint(buf, mut pos, limit) else { return .None }
+    read_utf8_len(buf, mut pos, limit, n)
+}
+
+priv fn read_plural_strings(buf: [u8], mut pos: u64, limit: u64) -> Option<PluralStrings> {
+    let .Some(mask) = read_u8_at(buf, mut pos, limit) else { return .None }
+    let z: Option<str> = .None
+    let o: Option<str> = .None
+    let t: Option<str> = .None
+    let f: Option<str> = .None
+    let m: Option<str> = .None
+    let oth: str = ""
+    if (mask & 1u8) != 0u8 {
+        let .Some(s) = read_vstr(buf, mut pos, limit) else { return .None }
+        z = .Some(s)
+    }
+    if (mask & 2u8) != 0u8 {
+        let .Some(s) = read_vstr(buf, mut pos, limit) else { return .None }
+        o = .Some(s)
+    }
+    if (mask & 4u8) != 0u8 {
+        let .Some(s) = read_vstr(buf, mut pos, limit) else { return .None }
+        t = .Some(s)
+    }
+    if (mask & 8u8) != 0u8 {
+        let .Some(s) = read_vstr(buf, mut pos, limit) else { return .None }
+        f = .Some(s)
+    }
+    if (mask & 16u8) != 0u8 {
+        let .Some(s) = read_vstr(buf, mut pos, limit) else { return .None }
+        m = .Some(s)
+    }
+    if (mask & 32u8) != 0u8 {
+        let .Some(s) = read_vstr(buf, mut pos, limit) else { return .None }
+        oth = s
+    }
+    .Some(PluralStrings { zero: z, one: o, two: t, few: f, many: m, other: oth })
+}
+
+/// Decompresses a Zstd chunk frame with a safe upper bound (`raw_len + 64`).
+priv fn decompress_zstd_chunk(comp: [u8], raw_len: u64) -> Option<Vec<u8>> {
+    let bound: u64 = if raw_len > 0u64 { raw_len + 64u64 } else { 262_144u64 }
+    let res: Result<Vec<u8>, std.compress.zstd.Error> = try std.compress.zstd.decompress(comp, bound)
+    res.ok()
+}
+
+/// Locates `(start, end)` byte range of record `slot` inside a decompressed chunk.
+priv fn chunk_record_range(chunk: [u8], slot: u8) -> Option<(u64, u64)> {
+    let len: u64 = chunk.len()
+    let pos: u64 = 0u64
+    let .Some(count_u16) = read_u16_le(chunk, mut pos, len) else { return .None }
+    let count: u64 = count_u16.to_u64()
+    let s: u64 = slot.to_u64()
+    if s >= count { return .None }
+    let header_end: u64 = 2u64 + (count + 1u64) * 4u64
+    if header_end > len { return .None }
+    let p0: u64 = 2u64 + s * 4u64
+    let .Some(off0) = read_u32_le(chunk, mut p0, len) else { return .None }
+    let .Some(off1) = read_u32_le(chunk, mut p0, len) else { return .None }
+    let start: u64 = header_end + off0.to_u64()
+    let end: u64 = header_end + off1.to_u64()
+    if start > end || end > len { return .None }
+    .Some((start, end))
+}
+
+priv fn apply_number_symbols_tlv(mut dst: DecodedCore, buf: [u8], start: u64, end: u64) {
+    let pos: u64 = start
+    let .Some(mask) = read_u16_le(buf, mut pos, end) else { return }
+    if (mask & (1u16 << 0u16)) != 0u16 {
+        if read_vstr(buf, mut pos, end) is .Some(v) { dst.symbols.decimal = v }
+    }
+    if (mask & (1u16 << 1u16)) != 0u16 {
+        if read_vstr(buf, mut pos, end) is .Some(v) { dst.symbols.group = v }
+    }
+    if (mask & (1u16 << 2u16)) != 0u16 {
+        if read_vstr(buf, mut pos, end) is .Some(v) { dst.symbols.minus = v }
+    }
+    if (mask & (1u16 << 3u16)) != 0u16 {
+        if read_vstr(buf, mut pos, end) is .Some(v) { dst.symbols.plus = v }
+    }
+    if (mask & (1u16 << 4u16)) != 0u16 {
+        if read_vstr(buf, mut pos, end) is .Some(v) { dst.symbols.percent = v }
+    }
+    if (mask & (1u16 << 5u16)) != 0u16 {
+        if read_vstr(buf, mut pos, end) is .Some(v) { dst.symbols.nan = v }
+    }
+    if (mask & (1u16 << 6u16)) != 0u16 {
+        if read_vstr(buf, mut pos, end) is .Some(v) { dst.symbols.infinity = v }
+    }
+    if (mask & (1u16 << 7u16)) != 0u16 {
+        if read_vstr(buf, mut pos, end) is .Some(v) { dst.symbols.default_nu = v }
+    }
+    if (mask & (1u16 << 8u16)) != 0u16 {
+        if read_u8_at(buf, mut pos, end) is .Some(v) { dst.symbols.min_grouping_digits = v }
+    }
+    if (mask & (1u16 << 9u16)) != 0u16 {
+        if read_u8_at(buf, mut pos, end) is .Some(v) { dst.symbols.primary_group = v }
+    }
+    if (mask & (1u16 << 10u16)) != 0u16 {
+        if read_u8_at(buf, mut pos, end) is .Some(v) { dst.symbols.secondary_group = v }
+    }
+    if (mask & (1u16 << 11u16)) != 0u16 {
+        if read_vstr(buf, mut pos, end) is .Some(v) { dst.symbols.percent_pattern = v }
+    }
+    if (mask & (1u16 << 12u16)) != 0u16 {
+        if read_vstr(buf, mut pos, end) is .Some(v) { dst.symbols.currency_pattern = v }
+    }
+    if (mask & (1u16 << 13u16)) != 0u16 {
+        if read_vstr(buf, mut pos, end) is .Some(v) { dst.symbols.currency_neg_pattern = v }
+    }
+    if (mask & (1u16 << 14u16)) != 0u16 {
+        if read_vstr(buf, mut pos, end) is .Some(v) { dst.symbols.arab_decimal = v }
+    }
+    if (mask & (1u16 << 15u16)) != 0u16 {
+        if read_vstr(buf, mut pos, end) is .Some(v) { dst.symbols.arab_group = v }
+    }
+}
+
+priv fn apply_months_tlv(mut dst: DecodedCore, buf: [u8], start: u64, end: u64) {
+    let pos: u64 = start
+    let .Some(count) = read_uvarint(buf, mut pos, end) else { return }
+    for _ in 0u64..count {
+        let .Some(mode) = read_u8_at(buf, mut pos, end) else { return }
+        let .Some(mmask) = read_u16_le(buf, mut pos, end) else { return }
+        let arr: Vec<str> = match dst.months.remove(mode) {
+            .Some(existing) => existing
+            .None => ["", "", "", "", "", "", "", "", "", "", "", ""]
+        }
+        for m in 0u64..12u64 {
+            let bit: u16 = 1u16 << m.to_u16()
+            if (mmask & bit) != 0u16 {
+                let .Some(name) = read_vstr(buf, mut pos, end) else { return }
+                arr[m] = name
+            }
+        }
+        dst.months.insert(mode, move arr)
+    }
+}
+
+priv fn apply_weekdays_tlv(mut dst: DecodedCore, buf: [u8], start: u64, end: u64) {
+    let pos: u64 = start
+    let .Some(count) = read_uvarint(buf, mut pos, end) else { return }
+    for _ in 0u64..count {
+        let .Some(mode) = read_u8_at(buf, mut pos, end) else { return }
+        let .Some(wmask) = read_u8_at(buf, mut pos, end) else { return }
+        let arr: Vec<str> = match dst.weekdays.remove(mode) {
+            .Some(existing) => existing
+            .None => ["", "", "", "", "", "", ""]
+        }
+        for d in 0u64..7u64 {
+            let bit: u8 = 1u8 << d.to_u8()
+            if (wmask & bit) != 0u8 {
+                let .Some(name) = read_vstr(buf, mut pos, end) else { return }
+                arr[d] = name
+            }
+        }
+        dst.weekdays.insert(mode, move arr)
+    }
+}
+
+/// Applies one core-formatting TLV delta record onto `dst` (parent-chain merge step).
+priv fn apply_core_tlv(mut dst: DecodedCore, buf: [u8], rec_start: u64, rec_end: u64) {
+    let pos: u64 = rec_start
+    while pos < rec_end {
+        let .Some(tag) = read_u8_at(buf, mut pos, rec_end) else { return }
+        let .Some(plen) = read_uvarint(buf, mut pos, rec_end) else { return }
+        if plen > rec_end - pos { return }
+        let p_start: u64 = pos
+        let p_end: u64 = pos + plen
+        pos = p_end
+
+        match tag {
+            0x01u8 => apply_number_symbols_tlv(mut dst, buf, p_start, p_end)
+            0x02u8 => {
+                let p: u64 = p_start
+                if read_vstr(buf, mut p, p_end) is .Some(pat) {
+                    dst.accounting_pattern = .Some(pat)
+                }
+            }
+            0x03u8 => {
+                let p: u64 = p_start
+                let .Some(count) = read_uvarint(buf, mut p, p_end) else { continue }
+                for _ in 0u64..count {
+                    let .Some(code) = read_utf8_len(buf, mut p, p_end, 3u64) else { break }
+                    let .Some(flags) = read_u8_at(buf, mut p, p_end) else { break }
+                    let .Some(sym) = read_vstr(buf, mut p, p_end) else { break }
+                    let narrow: str = if flags == 1u8 {
+                        let .Some(nw) = read_vstr(buf, mut p, p_end) else { break }
+                        nw
+                    } else {
+                        sym.clone()
+                    }
+                    dst.currency_symbols.insert(move code, (move sym, move narrow))
+                }
+            }
+            0x04u8 => {
+                let p: u64 = p_start
+                let .Some(count) = read_uvarint(buf, mut p, p_end) else { continue }
+                for _ in 0u64..count {
+                    let .Some(code) = read_utf8_len(buf, mut p, p_end, 3u64) else { break }
+                    let .Some(forms) = read_plural_strings(buf, mut p, p_end) else { break }
+                    dst.currency_names.insert(move code, move forms)
+                }
+            }
+            0x05u8 => {
+                let p: u64 = p_start
+                let .Some(count) = read_uvarint(buf, mut p, p_end) else { continue }
+                for _ in 0u64..count {
+                    let .Some(key) = read_u8_at(buf, mut p, p_end) else { break }
+                    let .Some(div_exp) = read_u8_at(buf, mut p, p_end) else { break }
+                    let .Some(forms) = read_plural_strings(buf, mut p, p_end) else { break }
+                    dst.compact_rules.insert(key, (div_exp, move forms))
+                }
+            }
+            0x06u8 => {
+                let p: u64 = p_start
+                let .Some(count) = read_uvarint(buf, mut p, p_end) else { continue }
+                for _ in 0u64..count {
+                    let .Some(u_id) = read_u16_le(buf, mut p, p_end) else { break }
+                    let .Some(width) = read_u8_at(buf, mut p, p_end) else { break }
+                    let .Some(forms) = read_plural_strings(buf, mut p, p_end) else { break }
+                    let ukey: u32 = (u_id.to_u32() << 2u32) | width.to_u32()
+                    dst.unit_patterns.insert(ukey, move forms)
+                }
+            }
+            0x07u8 => apply_months_tlv(mut dst, buf, p_start, p_end)
+            0x08u8 => apply_weekdays_tlv(mut dst, buf, p_start, p_end)
+            0x09u8 => {
+                let p: u64 = p_start
+                let .Some(mask) = read_u8_at(buf, mut p, p_end) else { continue }
+                for i in 0u64..6u64 {
+                    if (mask & (1u8 << i.to_u8())) != 0u8 {
+                        let .Some(v) = read_vstr(buf, mut p, p_end) else { break }
+                        dst.day_periods[i] = v
+                    }
+                }
+            }
+            0x0au8 => {
+                let p: u64 = p_start
+                let .Some(count) = read_uvarint(buf, mut p, p_end) else { continue }
+                for _ in 0u64..count {
+                    let .Some(key) = read_u8_at(buf, mut p, p_end) else { break }
+                    let .Some(pat) = read_vstr(buf, mut p, p_end) else { break }
+                    dst.date_patterns.insert(key, move pat)
+                }
+            }
+            0x0bu8 => {
+                let p: u64 = p_start
+                let .Some(count) = read_uvarint(buf, mut p, p_end) else { continue }
+                for _ in 0u64..count {
+                    let .Some(key) = read_u8_at(buf, mut p, p_end) else { break }
+                    let .Some(pat) = read_vstr(buf, mut p, p_end) else { break }
+                    dst.time_patterns.insert(key, move pat)
+                }
+            }
+            0x0cu8 => {
+                let p: u64 = p_start
+                let .Some(mask) = read_u8_at(buf, mut p, p_end) else { continue }
+                for i in 0u64..3u64 {
+                    if (mask & (1u8 << i.to_u8())) != 0u8 {
+                        if read_vstr(buf, mut p, p_end) is .Some(g) { dst.glues[i] = g }
+                    }
+                }
+                if (mask & 8u8) != 0u8 {
+                    if read_vstr(buf, mut p, p_end) is .Some(rs) { dst.range_sep = rs }
+                }
+                if (mask & 16u8) != 0u8 {
+                    if read_u8_at(buf, mut p, p_end) is .Some(hc) { dst.default_hour_cycle = hc }
+                }
+            }
+            0x0du8 => {
+                let p: u64 = p_start
+                let .Some(count) = read_uvarint(buf, mut p, p_end) else { continue }
+                for _ in 0u64..count {
+                    let .Some(key) = read_u8_at(buf, mut p, p_end) else { break }
+                    let .Some(forms) = read_plural_strings(buf, mut p, p_end) else { break }
+                    dst.relative_patterns.insert(key, move forms)
+                }
+            }
+            0x0eu8 => {
+                let p: u64 = p_start
+                let .Some(count) = read_uvarint(buf, mut p, p_end) else { continue }
+                for _ in 0u64..count {
+                    let .Some(uw) = read_u8_at(buf, mut p, p_end) else { break }
+                    let .Some(off_u8) = read_u8_at(buf, mut p, p_end) else { break }
+                    let .Some(word) = read_vstr(buf, mut p, p_end) else { break }
+                    let rkey: u16 = (uw.to_u16() << 3u16) | off_u8.to_u16()
+                    dst.relative_auto.insert(rkey, move word)
+                }
+            }
+            0x0fu8 => {
+                let p: u64 = p_start
+                let .Some(count) = read_uvarint(buf, mut p, p_end) else { continue }
+                for _ in 0u64..count {
+                    let .Some(key) = read_u8_at(buf, mut p, p_end) else { break }
+                    let .Some(pair) = read_vstr(buf, mut p, p_end) else { break }
+                    let .Some(st) = read_vstr(buf, mut p, p_end) else { break }
+                    let .Some(mid) = read_vstr(buf, mut p, p_end) else { break }
+                    let .Some(en) = read_vstr(buf, mut p, p_end) else { break }
+                    dst.list_patterns.insert(key, bintl.ListPattern {
+                        pair: pair
+                        start: st
+                        middle: mid
+                        end: en
+                    })
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Applies one scoped `DisplayNames` TLV delta record onto `dst` (Stream 2).
+priv fn apply_display_tlv(mut dst: DecodedDisplay, buf: [u8], rec_start: u64, rec_end: u64) {
+    let pos: u64 = rec_start
+    while pos < rec_end {
+        let .Some(kind) = read_u8_at(buf, mut pos, rec_end) else { return }
+        let .Some(plen) = read_uvarint(buf, mut pos, rec_end) else { return }
+        if plen > rec_end - pos { return }
+        let p: u64 = pos
+        let p_end: u64 = pos + plen
+        pos = p_end
+        if kind > 6u8 { continue }
+
+        let .Some(count) = read_uvarint(buf, mut p, p_end) else { continue }
+        for _ in 0u64..count {
+            let .Some(code_id) = read_u16_le(buf, mut p, p_end) else { break }
+            let .Some(wmask) = read_u8_at(buf, mut p, p_end) else { break }
+            let l_name: str = ""
+            let s_name: Option<str> = .None
+            let n_name: Option<str> = .None
+            if (wmask & 1u8) != 0u8 {
+                let .Some(v) = read_vstr(buf, mut p, p_end) else { break }
+                l_name = v
+            }
+            if (wmask & 2u8) != 0u8 {
+                let .Some(v) = read_vstr(buf, mut p, p_end) else { break }
+                s_name = .Some(v)
+            }
+            if (wmask & 4u8) != 0u8 {
+                let .Some(v) = read_vstr(buf, mut p, p_end) else { break }
+                n_name = .Some(v)
+            }
+            let dkey: u32 = (kind.to_u32() << 16u32) | code_id.to_u32()
+            dst.entries.insert(dkey, DisplayEntry {
+                long_name: l_name
+                short_name: s_name
+                narrow_name: n_name
+            })
+        }
+    }
+}
+
+/// Parses a standalone `"BINTL1\0\0"` binary pack header and chunk tables without decompressing.
+priv fn parse_binary_pack(move pack_bytes: Vec<u8>) -> ParsedPack {
+    let empty: ParsedPack = ParsedPack {
+        valid: false
+        bytes: []
+        locales: []
+        core_chunks: []
+        disp_chunks: []
+    }
+    let len: u64 = pack_bytes.len()
+    if len < 16u64 { return empty }
+    if pack_bytes[0u64] != 'B'
+        || pack_bytes[1u64] != 'I'
+        || pack_bytes[2u64] != 'N'
+        || pack_bytes[3u64] != 'T'
+        || pack_bytes[4u64] != 'L'
+        || pack_bytes[5u64] != '1'
+        || pack_bytes[6u64] != 0u8
+        || pack_bytes[7u64] != 0u8
+    {
+        return empty
+    }
+    let pos: u64 = 8u64
+    let raw: [u8] = pack_bytes.view_of()
+    let .Some(loc_cnt) = read_u16_le(raw, mut pos, len) else { return empty }
+    let .Some(core_cnt) = read_u16_le(raw, mut pos, len) else { return empty }
+    let .Some(disp_cnt) = read_u16_le(raw, mut pos, len) else { return empty }
+    let .Some(_flags) = read_u16_le(raw, mut pos, len) else { return empty }
+
+    let locales: Vec<PackLocaleEntry> = Vec.with_capacity<PackLocaleEntry>(loc_cnt.to_u64())
+    for _ in 0u64..loc_cnt.to_u64() {
+        let .Some(tlen) = read_u8_at(raw, mut pos, len) else { return empty }
+        let .Some(tag) = read_utf8_len(raw, mut pos, len, tlen.to_u64()) else { return empty }
+        let .Some(parent_idx) = read_u16_le(raw, mut pos, len) else { return empty }
+        let .Some(core_chunk) = read_u8_at(raw, mut pos, len) else { return empty }
+        let .Some(core_slot) = read_u8_at(raw, mut pos, len) else { return empty }
+        let .Some(disp_chunk) = read_u8_at(raw, mut pos, len) else { return empty }
+        let .Some(disp_slot) = read_u8_at(raw, mut pos, len) else { return empty }
+        locales.push(PackLocaleEntry {
+            tag: tag
+            parent_idx: parent_idx
+            core_chunk: core_chunk
+            core_slot: core_slot
+            disp_chunk: disp_chunk
+            disp_slot: disp_slot
+        })
+    }
+
+    let core_lens: Vec<(u64, u64)> = Vec.with_capacity<(u64, u64)>(core_cnt.to_u64())
+    for _ in 0u64..core_cnt.to_u64() {
+        let .Some(clen) = read_u32_le(raw, mut pos, len) else { return empty }
+        let .Some(rlen) = read_u32_le(raw, mut pos, len) else { return empty }
+        core_lens.push((clen.to_u64(), rlen.to_u64()))
+    }
+    let core_chunks: Vec<PackChunkSpan> = Vec.with_capacity<PackChunkSpan>(core_cnt.to_u64())
+    for item in core_lens {
+        if item.0 > len - pos { return empty }
+        core_chunks.push(PackChunkSpan { offset: pos, comp_len: item.0, raw_len: item.1 })
+        pos += item.0
+    }
+
+    let disp_lens: Vec<(u64, u64)> = Vec.with_capacity<(u64, u64)>(disp_cnt.to_u64())
+    for _ in 0u64..disp_cnt.to_u64() {
+        let .Some(clen) = read_u32_le(raw, mut pos, len) else { return empty }
+        let .Some(rlen) = read_u32_le(raw, mut pos, len) else { return empty }
+        disp_lens.push((clen.to_u64(), rlen.to_u64()))
+    }
+    let disp_chunks: Vec<PackChunkSpan> = Vec.with_capacity<PackChunkSpan>(disp_cnt.to_u64())
+    for item in disp_lens {
+        if item.0 > len - pos { return empty }
+        disp_chunks.push(PackChunkSpan { offset: pos, comp_len: item.0, raw_len: item.1 })
+        pos += item.0
+    }
+
+    ParsedPack {
+        valid: true
+        bytes: move pack_bytes
+        locales: locales
+        core_chunks: core_chunks
+        disp_chunks: disp_chunks
+    }
+}
+
+/// Binary-searches a sorted `[str]` table, returning its index if found.
+priv fn binary_search_str(table: [str], needle: str) -> Option<u64> {
+    let lo: u64 = 0u64
+    let hi: u64 = table.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        match std.text.cmp(table[mid], needle) {
+            .Equal => return .Some(mid)
+            .Less => { lo = mid + 1u64 }
+            .Greater => { hi = mid }
+        }
+    }
+    .None
+}
+
+/// Binary-searches a sorted `ParsedPack.locales` table by tag.
+priv fn binary_search_pack_tag(locales: [PackLocaleEntry], needle: str) -> Option<u16> {
+    let lo: u64 = 0u64
+    let hi: u64 = locales.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        match std.text.cmp(locales[mid].tag, needle) {
+            .Equal => return .Some(mid.to_u16())
+            .Less => { lo = mid + 1u64 }
+            .Greater => { hi = mid }
+        }
+    }
+    .None
+}
+
+priv fn unit_name_to_id(unit: str) -> Option<u16> {
+    if binary_search_str(UNIT_NAMES, unit) is .Some(idx) {
+        .Some(idx.to_u16())
+    } else {
+        .None
+    }
+}
+
+priv fn display_code_to_id(kind: u8, code: str) -> Option<u16> {
+    let hit: Option<u64> = match kind {
+        0u8 => binary_search_str(DN_LANG_CODES, code)
+        1u8 => binary_search_str(DN_REGION_CODES, code)
+        2u8 => binary_search_str(DN_SCRIPT_CODES, code)
+        3u8 => binary_search_str(DN_DIALECT_CODES, code)
+        4u8 => binary_search_str(DN_CURRENCY_CODES, code)
+        5u8 => binary_search_str(DN_CALENDAR_CODES, code)
+        6u8 => binary_search_str(DN_FIELD_CODES, code)
+        _ => .None
+    }
+    if hit is .Some(idx) { .Some(idx.to_u16()) } else { .None }
+}

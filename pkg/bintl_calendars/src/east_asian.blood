@@ -1,0 +1,203 @@
+namespace bintl_calendars
+
+/// Projected Chinese or Korean Dangi lunisolar date.
+@derive(Copy, Eq)
+pub struct EastAsianDate {
+    pub related_iso_year: i32
+    pub cycle_year: i32
+    pub month: u8
+    pub is_leap_month: bool
+    pub day: u8
+}
+
+// Integer-only píngqì (mean lunar/solar) constants in deci-seconds (0.1 s units) — zero f64.
+// Mean synodic month: 29.530588853 days = 25,514,428.77 dsecs.
+priv const PINGQI_DAY_DSECS: i64 = 864000i64
+priv const PINGQI_SYNODIC_DSECS: i64 = 25514429i64
+// Mean major solar term (zhōngqì): 365.24219878 / 12 days = 26,297,438.31 dsecs.
+priv const PINGQI_TERM_DSECS: i64 = 26297438i64
+// Reference epochs near 2000-12 (days from 1970-01-01 = 11312 / 11316):
+// Winter Solstice 2000-12-21 13:37:30 UTC; New Moon 2000-12-25 17:22:00 UTC.
+priv const PINGQI_WS0_DSECS: i64 = 9774058500i64
+priv const PINGQI_NM0_DSECS: i64 = 9777649200i64
+// UTC+8 (China Standard Time) and UTC+9 (Korea Standard Time) in deci-seconds.
+priv const TZ_OFFSET_CHINA_DSECS: i64 = 288000i64
+priv const TZ_OFFSET_KOREA_DSECS: i64 = 324000i64
+
+priv fn east_asian_cycle_year(related_iso_year: i32) -> i32 {
+    let (_, rem): (i64, i64) = cal_div_rem_euclid(related_iso_year.to_i64() - 4i64, 60i64)
+    (rem + 1i64).to_i32()
+}
+
+priv fn read_packed_ea(table: [u8], year_idx: u64) -> u32 {
+    let base: u64 = year_idx * 3u64
+    let b0: u32 = table[base].to_u32()
+    let b1: u32 = table[base + 1u64].to_u32()
+    let b2: u32 = table[base + 2u64].to_u32()
+    b0 | (b1 << 8u32) | (b2 << 16u32)
+}
+
+priv fn ea_new_year_days(table: [u8], greg_year: i32) -> i64 {
+    let idx: u64 = (greg_year - EAST_ASIAN_MIN_YEAR).to_u64()
+    let packed: u32 = read_packed_ea(table, idx)
+    let ny_offset: i64 = ((packed >> 17u32) & 0x3fu32).to_i64()
+    bintl.days_from_civil(greg_year, 1u8, 1u8) + ny_offset
+}
+
+priv fn decode_from_packed(table: [u8], greg_year: i32, days: i64) -> Option<EastAsianDate> {
+    if greg_year < EAST_ASIAN_MIN_YEAR || greg_year > EAST_ASIAN_MAX_YEAR {
+        return .None
+    }
+    let ny_this: i64 = ea_new_year_days(table, greg_year)
+    let rel_year: i32 = if days < ny_this { greg_year - 1i32 } else { greg_year }
+    if rel_year < EAST_ASIAN_MIN_YEAR || rel_year > EAST_ASIAN_MAX_YEAR {
+        return .None
+    }
+    let ny_start: i64 = if rel_year == greg_year {
+        ny_this
+    } else {
+        ea_new_year_days(table, rel_year)
+    }
+    let rem: i64 = days - ny_start
+    if rem < 0i64 {
+        return .None
+    }
+    let idx: u64 = (rel_year - EAST_ASIAN_MIN_YEAR).to_u64()
+    let packed: u32 = read_packed_ea(table, idx)
+    let month_mask: u32 = packed & 0x1fffu32
+    let leap_month: u8 = ((packed >> 13u32) & 0x0fu32).to_u8()
+    let total_months: u8 = if leap_month == 0u8 { 12u8 } else { 13u8 }
+
+    let cur_month: u8 = 1u8
+    for ord in 0u8..total_months {
+        let is_leap: bool = leap_month != 0u8 && ord == leap_month
+        let m_num: u8 = if is_leap { leap_month } else { cur_month }
+        let mlen: i64 = if ((month_mask >> ord.to_u32()) & 1u32) != 0u32 { 30i64 } else { 29i64 }
+        if rem < mlen {
+            return .Some(EastAsianDate {
+                related_iso_year: rel_year
+                cycle_year: east_asian_cycle_year(rel_year)
+                month: m_num
+                is_leap_month: is_leap
+                day: (rem + 1i64).to_u8()
+            })
+        }
+        rem -= mlen
+        if !is_leap {
+            cur_month += 1u8
+        }
+    }
+    .None
+}
+
+// --- Integer-only píngqì fallback for years outside 1900..=2100 (zero f64) ---
+
+priv fn pingqi_nm_day(k: i64, tz_dsecs: i64) -> i64 {
+    cal_floor_div(PINGQI_NM0_DSECS + k * PINGQI_SYNODIC_DSECS + tz_dsecs, PINGQI_DAY_DSECS)
+}
+
+priv fn pingqi_term_day(m: i64, tz_dsecs: i64) -> i64 {
+    cal_floor_div(PINGQI_WS0_DSECS + m * PINGQI_TERM_DSECS + tz_dsecs, PINGQI_DAY_DSECS)
+}
+
+priv fn pingqi_lunation_of_day(day: i64, tz_dsecs: i64) -> i64 {
+    let k: i64 = cal_floor_div(day * PINGQI_DAY_DSECS - PINGQI_NM0_DSECS - tz_dsecs, PINGQI_SYNODIC_DSECS)
+    while pingqi_nm_day(k + 1i64, tz_dsecs) <= day {
+        k += 1i64
+    }
+    while pingqi_nm_day(k, tz_dsecs) > day {
+        k -= 1i64
+    }
+    k
+}
+
+priv fn pingqi_ws_lunation(ws_year_offset: i64, tz_dsecs: i64) -> i64 {
+    let ws_day: i64 = pingqi_term_day(ws_year_offset * 12i64, tz_dsecs)
+    pingqi_lunation_of_day(ws_day, tz_dsecs)
+}
+
+priv fn pingqi_has_major_term(lunation: i64, tz_dsecs: i64) -> bool {
+    let start_d: i64 = pingqi_nm_day(lunation, tz_dsecs)
+    let end_d: i64 = pingqi_nm_day(lunation + 1i64, tz_dsecs)
+    let est_m: i64 = cal_floor_div(start_d * PINGQI_DAY_DSECS - PINGQI_WS0_DSECS - tz_dsecs, PINGQI_TERM_DSECS)
+    for delta in -1i64..=2i64 {
+        let td: i64 = pingqi_term_day(est_m + delta, tz_dsecs)
+        if td >= start_d && td < end_d {
+            return true
+        }
+    }
+    false
+}
+
+priv fn pingqi_fallback(days: i64, tz_dsecs: i64) -> EastAsianDate {
+    let k: i64 = pingqi_lunation_of_day(days, tz_dsecs)
+    let ws_yr: i64 = cal_floor_div(days * PINGQI_DAY_DSECS - PINGQI_WS0_DSECS - tz_dsecs, 12i64 * PINGQI_TERM_DSECS)
+    while pingqi_ws_lunation(ws_yr + 1i64, tz_dsecs) <= k {
+        ws_yr += 1i64
+    }
+    while pingqi_ws_lunation(ws_yr, tz_dsecs) > k {
+        ws_yr -= 1i64
+    }
+    let m11_prev: i64 = pingqi_ws_lunation(ws_yr, tz_dsecs)
+    let m11_next: i64 = pingqi_ws_lunation(ws_yr + 1i64, tz_dsecs)
+    let has_leap: bool = (m11_next - m11_prev) == 13i64
+
+    let leap_k: i64 = -999999999999i64
+    if has_leap {
+        let j: i64 = m11_prev + 1i64
+        while j < m11_next {
+            if !pingqi_has_major_term(j, tz_dsecs) {
+                leap_k = j
+                break
+            }
+            j += 1i64
+        }
+    }
+
+    let month: u8 = 11u8
+    let is_leap: bool = false
+    let passed_new_year: bool = false
+    let step: i64 = m11_prev + 1i64
+    while step <= k {
+        if has_leap && step == leap_k {
+            is_leap = true
+        } else {
+            is_leap = false
+            month = if month == 12u8 { 1u8 } else { month + 1u8 }
+            if month == 1u8 {
+                passed_new_year = true
+            }
+        }
+        step += 1i64
+    }
+
+    let rel_year: i32 = (2000i64 + ws_yr + (if passed_new_year { 1i64 } else { 0i64 })).to_i32()
+    let day: u8 = (days - pingqi_nm_day(k, tz_dsecs) + 1i64).to_u8()
+    EastAsianDate {
+        related_iso_year: rel_year
+        cycle_year: east_asian_cycle_year(rel_year)
+        month: month
+        is_leap_month: is_leap
+        day: day
+    }
+}
+
+/// Converts a proleptic Gregorian date to the Chinese lunisolar calendar (`chinese`).
+/// Uses the V8-verified packed table for 1900..=2100 and integer-only píngqì (UTC+8) outside.
+pub fn to_chinese(year: i32, month: u8, day: u8) -> EastAsianDate {
+    let days: i64 = bintl.days_from_civil(year, month, day)
+    if decode_from_packed(CHINESE_YEARS, year, days) is .Some(d) {
+        return d
+    }
+    pingqi_fallback(days, TZ_OFFSET_CHINA_DSECS)
+}
+
+/// Converts a proleptic Gregorian date to the Korean Dangi lunisolar calendar (`dangi`).
+/// Uses the V8-verified packed table for 1900..=2100 and integer-only píngqì (UTC+9) outside.
+pub fn to_dangi(year: i32, month: u8, day: u8) -> EastAsianDate {
+    let days: i64 = bintl.days_from_civil(year, month, day)
+    if decode_from_packed(DANGI_YEARS, year, days) is .Some(d) {
+        return d
+    }
+    pingqi_fallback(days, TZ_OFFSET_KOREA_DSECS)
+}

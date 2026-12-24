@@ -1,0 +1,649 @@
+namespace bintl_ecma402
+
+/// Options for ECMA-402 `Intl.PluralRules`.
+@derive(Copy, Eq)
+pub struct PluralRulesOptions {
+    pub kind: bintl.PluralKind = .Cardinal
+    pub minimum_integer_digits: u8 = 1u8
+    pub minimum_fraction_digits: Option<u8> = .None
+    pub maximum_fraction_digits: Option<u8> = .None
+    pub minimum_significant_digits: Option<u8> = .None
+    pub maximum_significant_digits: Option<u8> = .None
+    pub rounding_mode: RoundingMode = .HalfExpand
+    pub rounding_increment: u16 = 1u16
+    pub rounding_priority: RoundingPriority = .Auto
+    pub trailing_zero_display: TrailingZeroDisplay = .Auto
+}
+
+/// Default `PluralRulesOptions` (cardinal, `minInt=1`, `minFrac=0`, `maxFrac=3`, `halfExpand`).
+pub fn PluralRulesOptions.default() -> PluralRulesOptions {
+    PluralRulesOptions {}
+}
+
+/// Resolved options returned by `PluralRules.resolved_options()`.
+@derive(Eq)
+pub struct ResolvedPluralRulesOptions {
+    pub locale: str
+    pub kind: bintl.PluralKind
+    pub minimum_integer_digits: u8
+    pub minimum_fraction_digits: Option<u8>
+    pub maximum_fraction_digits: Option<u8>
+    pub minimum_significant_digits: Option<u8>
+    pub maximum_significant_digits: Option<u8>
+    pub plural_categories: Vec<bintl.PluralCategory>
+    pub rounding_increment: u16
+    pub rounding_mode: RoundingMode
+    pub rounding_priority: RoundingPriority
+    pub trailing_zero_display: TrailingZeroDisplay
+}
+
+@derive(Copy, Eq)
+priv enum PlRoundingType {
+    Fraction
+    Significant
+    MorePrecision
+    LessPrecision
+}
+
+/// Extended ECMA-402 `Intl.PluralRules` supporting `Cardinal`/`Ordinal`, `select`,
+/// `select_range` (CLDR 49 `pluralRanges`), all 9 `RoundingMode`s, `rounding_increment`,
+/// `rounding_priority`, `trailing_zero_display`, fraction/significant digits, and `resolved_options`.
+@derive(Eq)
+pub struct PluralRules {
+    priv locale_str: str
+    priv lang: str
+    priv core: bintl.PluralRules
+    priv kind: bintl.PluralKind
+    priv min_int: u8
+    priv min_frac: Option<u8>
+    priv max_frac: Option<u8>
+    priv min_sig: Option<u8>
+    priv max_sig: Option<u8>
+    priv rounding_type: PlRoundingType
+    priv rounding_mode: RoundingMode
+    priv rounding_increment: u16
+    priv rounding_priority: RoundingPriority
+    priv trailing_zero_display: TrailingZeroDisplay
+}
+
+priv fn pl_valid_increment(inc: u16) -> bool {
+    match inc {
+        1u16 | 2u16 | 5u16 | 10u16 | 20u16 | 25u16 | 50u16
+        | 100u16 | 200u16 | 250u16 | 500u16
+        | 1000u16 | 2000u16 | 2500u16 | 5000u16 => true
+        _ => false
+    }
+}
+
+/// Creates an ECMA-402 `PluralRules` instance for `locale` and `options`.
+pub fn PluralRules.new(locale: bintl.Locale, options: PluralRulesOptions = PluralRulesOptions {}) -> PluralRules fails { bintl.IntlError } {
+    if options.minimum_integer_digits < 1u8 || options.minimum_integer_digits > 21u8 {
+        fail .InvalidOptions("minimumIntegerDigits must be between 1 and 21")
+    }
+    if !pl_valid_increment(options.rounding_increment) {
+        fail .InvalidOptions("invalid roundingIncrement")
+    }
+    if options.minimum_fraction_digits is .Some(v) && v > 100u8 {
+        fail .InvalidOptions("minimumFractionDigits out of range")
+    }
+    if options.maximum_fraction_digits is .Some(v) && v > 100u8 {
+        fail .InvalidOptions("maximumFractionDigits out of range")
+    }
+    if options.minimum_significant_digits is .Some(v) && (v < 1u8 || v > 21u8) {
+        fail .InvalidOptions("minimumSignificantDigits out of range")
+    }
+    if options.maximum_significant_digits is .Some(v) && (v < 1u8 || v > 21u8) {
+        fail .InvalidOptions("maximumSignificantDigits out of range")
+    }
+
+    let has_fd: bool = options.minimum_fraction_digits.is_some() || options.maximum_fraction_digits.is_some()
+    let has_sd: bool = options.minimum_significant_digits.is_some() || options.maximum_significant_digits.is_some()
+    let priority: RoundingPriority = options.rounding_priority
+
+    if options.rounding_increment != 1u16 {
+        if !(priority is .Auto) || has_sd {
+            fail .InvalidOptions("roundingIncrement cannot be combined with significant digits or roundingPriority")
+        }
+    }
+
+    let need_sd: bool = has_sd || !(priority is .Auto)
+    let need_fd: bool = !has_sd || has_fd || !(priority is .Auto)
+
+    let min_fd: Option<u8> = .None
+    let max_fd: Option<u8> = .None
+    if need_fd {
+        let mn: u8 = options.minimum_fraction_digits ?? 0u8
+        let mx: u8 = match options.maximum_fraction_digits {
+            .Some(v) => v
+            .None => if mn > 3u8 { mn } else { 3u8 }
+        }
+        if mn > mx {
+            fail .InvalidOptions("minimumFractionDigits exceeds maximumFractionDigits")
+        }
+        if options.rounding_increment != 1u16 && mn != mx {
+            fail .InvalidOptions("roundingIncrement requires minimumFractionDigits == maximumFractionDigits")
+        }
+        min_fd = .Some(mn)
+        max_fd = .Some(mx)
+    }
+
+    let min_sd: Option<u8> = .None
+    let max_sd: Option<u8> = .None
+    if need_sd {
+        let mn: u8 = options.minimum_significant_digits ?? 1u8
+        let mx: u8 = options.maximum_significant_digits ?? 21u8
+        if mn > mx {
+            fail .InvalidOptions("minimumSignificantDigits exceeds maximumSignificantDigits")
+        }
+        min_sd = .Some(mn)
+        max_sd = .Some(mx)
+    }
+
+    let rtype: PlRoundingType = if has_sd && !has_fd && (priority is .Auto) {
+        .Significant
+    } else if !has_sd && (priority is .Auto) {
+        .Fraction
+    } else if priority is .LessPrecision {
+        .LessPrecision
+    } else {
+        .MorePrecision
+    }
+
+    let core: bintl.PluralRules = bintl.PluralRules.new(locale, options.kind)
+    PluralRules {
+        locale_str: locale.base_tag()
+        lang: locale.language.clone()
+        core: core
+        kind: options.kind
+        min_int: options.minimum_integer_digits
+        min_frac: min_fd
+        max_frac: max_fd
+        min_sig: min_sd
+        max_sig: max_sd
+        rounding_type: rtype
+        rounding_mode: options.rounding_mode
+        rounding_increment: options.rounding_increment
+        rounding_priority: priority
+        trailing_zero_display: options.trailing_zero_display
+    }
+}
+
+/// Returns the ECMA-402 resolved options for this `PluralRules` instance.
+pub fn PluralRules.resolved_options(pr: PluralRules) -> ResolvedPluralRulesOptions {
+    ResolvedPluralRulesOptions {
+        locale: pr.locale_str.clone()
+        kind: pr.kind
+        minimum_integer_digits: pr.min_int
+        minimum_fraction_digits: pr.min_frac
+        maximum_fraction_digits: pr.max_frac
+        minimum_significant_digits: pr.min_sig
+        maximum_significant_digits: pr.max_sig
+        plural_categories: pr.core.categories()
+        rounding_increment: pr.rounding_increment
+        rounding_mode: pr.rounding_mode
+        rounding_priority: pr.rounding_priority
+        trailing_zero_display: pr.trailing_zero_display
+    }
+}
+
+/// Exact decimal representation of a non-negative magnitude for ECMA-402 rounding.
+priv struct PlDec {
+    negative: bool
+    digits: Vec<u8> // ASCII '0'..'9', len >= scale + 1, no unnecessary leading zeros
+    scale: u64
+}
+
+priv fn pl_from_number(n: bintl.Number) -> PlDec {
+    let raw: str = n.raw_digits()
+    let digits: Vec<u8> = Vec.with_capacity<u8>(raw.len())
+    for i in 0u64..raw.len() {
+        digits.push(raw.byte(i))
+    }
+    PlDec {
+        negative: n.is_negative()
+        digits: digits
+        scale: n.scale().to_u64()
+    }
+}
+
+priv fn pl_to_number(d: PlDec) -> bintl.Number {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(d.digits.len() + 3u64)
+    if d.negative { out.push_byte('-') }
+    let int_len: u64 = d.digits.len() - d.scale
+    for i in 0u64..int_len {
+        out.push_byte(d.digits[i])
+    }
+    if d.scale > 0u64 {
+        out.push_byte('.')
+        for i in int_len..d.digits.len() {
+            out.push_byte(d.digits[i])
+        }
+    }
+    let text: str = out.to_str() catch { std.Malformed { .. } => "0" }
+    (try bintl.Number.parse(text)).ok() ?? bintl.Number.from_u64(0u64)
+}
+
+/// Decides whether to increment the kept integer magnitude given `(negative, is_odd, cmp_half, has_rem)`.
+/// `cmp_half`: `< 0` below half, `== 0` exact tie, `> 0` above half.
+priv fn pl_should_round_up(mode: RoundingMode, negative: bool, last_odd: bool, cmp_half: i8, has_rem: bool) -> bool {
+    if !has_rem { return false }
+    match mode {
+        .Ceil => !negative
+        .Floor => negative
+        .Expand => true
+        .Trunc => false
+        .HalfCeil => if cmp_half > 0i8 { true } else if cmp_half < 0i8 { false } else { !negative }
+        .HalfFloor => if cmp_half > 0i8 { true } else if cmp_half < 0i8 { false } else { negative }
+        .HalfExpand => cmp_half >= 0i8
+        .HalfTrunc => cmp_half > 0i8
+        .HalfEven => if cmp_half > 0i8 { true } else if cmp_half < 0i8 { false } else { last_odd }
+    }
+}
+
+priv fn pl_trim_leading(mut digits: Vec<u8>, min_len: u64) {
+    let lead: u64 = 0u64
+    while digits.len() - lead > min_len && digits[lead] == '0' {
+        lead += 1u64
+    }
+    if lead > 0u64 {
+        let kept: Vec<u8> = Vec.with_capacity<u8>(digits.len() - lead)
+        for i in lead..digits.len() {
+            kept.push(digits[i])
+        }
+        digits = kept
+    }
+}
+
+priv fn pl_add_u64_to_digits(mut digits: Vec<u8>, add: u64) {
+    let carry: u64 = add
+    let i: u64 = digits.len()
+    while i > 0u64 && carry > 0u64 {
+        i -= 1u64
+        let sum: u64 = (digits[i] - '0').to_u64() + carry
+        digits[i] = (48u64 + (sum % 10u64)).to_u8()
+        carry = sum / 10u64
+    }
+    if carry > 0u64 {
+        let prefix: Vec<u8> = []
+        let c: u64 = carry
+        while c > 0u64 {
+            prefix.push((48u64 + (c % 10u64)).to_u8())
+            c /= 10u64
+        }
+        prefix.reverse()
+        for b in digits {
+            prefix.push(b)
+        }
+        digits = prefix
+    }
+}
+
+/// Rounds `d` to at most `max_frac` fraction digits with `increment` (unit of last place),
+/// padding to `min_frac` and applying `trailing_zero_display`.
+priv fn pl_round_fraction(src: PlDec, min_frac: u64, max_frac: u64, mode: RoundingMode, increment: u16, strip: TrailingZeroDisplay) -> (PlDec, i64) {
+    let digits: Vec<u8> = src.digits.clone()
+    let scale: u64 = src.scale
+    let inc: u64 = increment.to_u64()
+
+    // Ensure we have at least `max_frac` fraction digits when increment > 1, or drop excess.
+    if scale < max_frac && inc > 1u64 {
+        for _ in 0u64..(max_frac - scale) {
+            digits.push('0')
+        }
+        scale = max_frac
+    }
+
+    if scale > max_frac {
+        let drop: u64 = scale - max_frac
+        let cut: u64 = digits.len() - drop
+        let first_drop: u8 = digits[cut]
+        let any_after: bool = for i in (cut + 1u64)..digits.len() {
+            if digits[i] != '0' {
+                break true
+            }
+        } else { false }
+        let has_rem: bool = first_drop != '0' || any_after
+        let cmp_half: i8 = if first_drop > '5' || (first_drop == '5' && any_after) {
+            1i8
+        } else if first_drop == '5' {
+            0i8
+        } else {
+            -1i8
+        }
+        let kept: Vec<u8> = Vec.with_capacity<u8>(cut + 1u64)
+        for i in 0u64..cut {
+            kept.push(digits[i])
+        }
+        if inc == 1u64 {
+            let last_odd: bool = cut > 0u64 && ((kept[cut - 1u64] - '0') % 2u8) == 1u8
+            if pl_should_round_up(mode, src.negative, last_odd, cmp_half, has_rem) {
+                pl_add_u64_to_digits(mut kept, 1u64)
+            }
+        } else {
+            // Compute `kept % inc` and `quotient % 2` via streaming base-10 division.
+            let rem_int: u64 = 0u64
+            let q_last_odd: bool = false
+            for b in kept {
+                let cur: u64 = rem_int * 10u64 + (b - '0').to_u64()
+                let qd: u64 = cur / inc
+                rem_int = cur % inc
+                q_last_odd = (qd % 2u64) == 1u64
+            }
+            let total_has_rem: bool = rem_int > 0u64 || has_rem
+            // Compare `(rem_int + dropped_frac)` against `inc / 2`.
+            let twice_rem: u64 = rem_int * 2u64
+            let inc_cmp: i8 = if twice_rem > inc {
+                1i8
+            } else if twice_rem < inc {
+                if twice_rem + 1u64 == inc && has_rem {
+                    // rem_int + 0.5 == inc/2 when inc is odd (e.g. inc=5, rem_int=2, dropped=0.5)
+                    cmp_half
+                } else {
+                    -1i8
+                }
+            } else {
+                // twice_rem == inc (exact tie unless dropped > 0)
+                if has_rem { 1i8 } else { 0i8 }
+            }
+            // Subtract `rem_int` (round down to multiple of inc) then add `inc` if rounding up.
+            // To avoid borrow code, compute `delta`: if round up, add `inc - rem_int`; else subtract `rem_int`.
+            if total_has_rem {
+                let up: bool = pl_should_round_up(mode, src.negative, q_last_odd, inc_cmp, true)
+                if up {
+                    pl_add_u64_to_digits(mut kept, inc - rem_int)
+                } else if rem_int > 0u64 {
+                    // Subtract `rem_int` from `kept` (guaranteed `kept >= rem_int`).
+                    let borrow: u64 = rem_int
+                    let idx: u64 = kept.len()
+                    while idx > 0u64 && borrow > 0u64 {
+                        idx -= 1u64
+                        let dig: u64 = (kept[idx] - '0').to_u64()
+                        let sub_d: u64 = borrow % 10u64
+                        borrow /= 10u64
+                        if dig >= sub_d {
+                            kept[idx] = (48u64 + (dig - sub_d)).to_u8()
+                        } else {
+                            kept[idx] = (48u64 + (dig + 10u64 - sub_d)).to_u8()
+                            borrow += 1u64
+                        }
+                    }
+                }
+            }
+        }
+        digits = kept
+        scale = max_frac
+    } else if inc > 1u64 {
+        // scale == max_frac, no dropped fraction digits; round integer magnitude to multiple of `inc`.
+        let rem_int: u64 = 0u64
+        let q_last_odd: bool = false
+        for b in digits {
+            let cur: u64 = rem_int * 10u64 + (b - '0').to_u64()
+            let qd: u64 = cur / inc
+            rem_int = cur % inc
+            q_last_odd = (qd % 2u64) == 1u64
+        }
+        if rem_int > 0u64 {
+            let twice_rem: u64 = rem_int * 2u64
+            let inc_cmp: i8 = if twice_rem > inc { 1i8 } else if twice_rem < inc { -1i8 } else { 0i8 }
+            if pl_should_round_up(mode, src.negative, q_last_odd, inc_cmp, true) {
+                pl_add_u64_to_digits(mut digits, inc - rem_int)
+            } else {
+                let borrow: u64 = rem_int
+                let idx: u64 = digits.len()
+                while idx > 0u64 && borrow > 0u64 {
+                    idx -= 1u64
+                    let dig: u64 = (digits[idx] - '0').to_u64()
+                    let sub_d: u64 = borrow % 10u64
+                    borrow /= 10u64
+                    if dig >= sub_d {
+                        digits[idx] = (48u64 + (dig - sub_d)).to_u8()
+                    } else {
+                        digits[idx] = (48u64 + (dig + 10u64 - sub_d)).to_u8()
+                        borrow += 1u64
+                    }
+                }
+            }
+        }
+    }
+
+    pl_trim_leading(mut digits, scale + 1u64)
+    // Trim trailing zeros beyond `min_frac`.
+    while scale > min_frac && digits.len() > 1u64 && digits[digits.len() - 1u64] == '0' {
+        digits.truncate(digits.len() - 1u64)
+        scale -= 1u64
+    }
+    // Pad trailing zeros up to `min_frac`.
+    while scale < min_frac {
+        digits.push('0')
+        scale += 1u64
+    }
+    // Strip all fraction zeros if `stripIfInteger` and fraction is all zeros.
+    if strip is .StripIfInteger && scale > 0u64 {
+        let int_len: u64 = digits.len() - scale
+        let all_zero: bool = for i in int_len..digits.len() {
+            if digits[i] != '0' {
+                break false
+            }
+        } else { true }
+        if all_zero {
+            digits.truncate(int_len)
+            scale = 0u64
+        }
+    }
+    let mag_place: i64 = -(max_frac.to_i64())
+    (PlDec { negative: src.negative, digits: digits, scale: scale }, mag_place)
+}
+
+/// Rounds `src` to `[min_sig, max_sig]` significant digits with `mode`.
+/// Returns `(rounded_decimal, rounding_magnitude)` where smaller magnitude = more precision.
+priv fn pl_round_significant(src: PlDec, min_sig: u64, max_sig: u64, mode: RoundingMode, strip: TrailingZeroDisplay) -> (PlDec, i64) {
+    // Find first non-zero digit.
+    let n: u64 = src.digits.len()
+    let int_len: u64 = n - src.scale
+    let first_nz: Option<u64> = .None
+    for i in 0u64..n {
+        if src.digits[i] != '0' {
+            first_nz = .Some(i)
+            break
+        }
+    }
+    let .Some(fnz) = first_nz else {
+        // Zero value: keep `min_sig` digits (`0` + `min_sig - 1` fraction zeros).
+        let zeros: Vec<u8> = ['0']
+        let sc: u64 = if strip is .StripIfInteger { 0u64 } else if min_sig > 1u64 { min_sig - 1u64 } else { 0u64 }
+        for _ in 0u64..sc { zeros.push('0') }
+        return (PlDec { negative: src.negative, digits: zeros, scale: sc }, 1i64 - max_sig.to_i64())
+    }
+
+    // Power of 10 of `fnz`: `int_len - 1 - fnz`
+    let msb_exp: i64 = int_len.to_i64() - 1i64 - fnz.to_i64()
+    // Target rounding place (power of 10 of the `max_sig`-th significant digit):
+    let round_exp: i64 = msb_exp - max_sig.to_i64() + 1i64
+
+    // Collect significant digits starting at `fnz`
+    let sig_avail: u64 = n - fnz
+    let sig: Vec<u8> = Vec.with_capacity<u8>(max_sig + 1u64)
+    let keep: u64 = std.num.min(sig_avail, max_sig)
+    for i in 0u64..keep {
+        sig.push(src.digits[fnz + i])
+    }
+    if sig_avail > max_sig {
+        let cut: u64 = fnz + max_sig
+        let first_drop: u8 = src.digits[cut]
+        let any_after: bool = for i in (cut + 1u64)..n {
+            if src.digits[i] != '0' {
+                break true
+            }
+        } else { false }
+        let has_rem: bool = first_drop != '0' || any_after
+        let cmp_half: i8 = if first_drop > '5' || (first_drop == '5' && any_after) {
+            1i8
+        } else if first_drop == '5' {
+            0i8
+        } else {
+            -1i8
+        }
+        let last_odd: bool = ((sig[sig.len() - 1u64] - '0') % 2u8) == 1u8
+        if pl_should_round_up(mode, src.negative, last_odd, cmp_half, has_rem) {
+            let old_len: u64 = sig.len()
+            pl_add_u64_to_digits(mut sig, 1u64)
+            if sig.len() > old_len {
+                // Overflowed 999..9 -> 1000..0: drop trailing zero and bump `msb_exp` / `round_exp`.
+                sig.truncate(max_sig)
+                msb_exp += 1i64
+                round_exp += 1i64
+            }
+        }
+    }
+
+    // Trim trailing zeros down to `min_sig`.
+    while sig.len() > min_sig && sig[sig.len() - 1u64] == '0' {
+        sig.truncate(sig.len() - 1u64)
+    }
+    if sig.len() < min_sig {
+        let need: u64 = min_sig - sig.len()
+        sig.reserve(need)
+        for _ in 0u64..need {
+            sig.push('0')
+        }
+    }
+
+    // Place decimal point using `msb_exp` and `sig.len()`.
+    let out_digits: Vec<u8> = []
+    let out_scale: u64 = 0u64
+    let sig_len_i: i64 = sig.len().to_i64()
+    let lsb_exp: i64 = msb_exp - sig_len_i + 1i64
+    if lsb_exp >= 0i64 {
+        for b in sig { out_digits.push(b) }
+        for _ in 0u64..lsb_exp.to_u64() { out_digits.push('0') }
+        out_scale = 0u64
+    } else if msb_exp >= 0i64 {
+        for b in sig { out_digits.push(b) }
+        out_scale = (-lsb_exp).to_u64()
+    } else {
+        out_digits.push('0')
+        let lead_frac_zeros: u64 = (-msb_exp - 1i64).to_u64()
+        for _ in 0u64..lead_frac_zeros { out_digits.push('0') }
+        for b in sig { out_digits.push(b) }
+        out_scale = (-lsb_exp).to_u64()
+    }
+
+    if strip is .StripIfInteger && out_scale > 0u64 {
+        let il: u64 = out_digits.len() - out_scale
+        let all_zero: bool = for i in il..out_digits.len() {
+            if out_digits[i] != '0' {
+                break false
+            }
+        } else { true }
+        if all_zero {
+            out_digits.truncate(il)
+            out_scale = 0u64
+        }
+    }
+    (PlDec { negative: src.negative, digits: out_digits, scale: out_scale }, round_exp)
+}
+
+priv fn pl_format_for_plural(pr: PluralRules, num: bintl.Number) -> bintl.Number {
+    let dec: PlDec = pl_from_number(num)
+    let chosen: PlDec = match pr.rounding_type {
+        .Fraction => {
+            let mn: u64 = (pr.min_frac ?? 0u8).to_u64()
+            let mx: u64 = (pr.max_frac ?? 3u8).to_u64()
+            pl_round_fraction(dec, mn, mx, pr.rounding_mode, pr.rounding_increment, pr.trailing_zero_display).0
+        }
+        .Significant => {
+            let mn: u64 = (pr.min_sig ?? 1u8).to_u64()
+            let mx: u64 = (pr.max_sig ?? 21u8).to_u64()
+            pl_round_significant(dec, mn, mx, pr.rounding_mode, pr.trailing_zero_display).0
+        }
+        .MorePrecision => {
+            let f_res: (PlDec, i64) = pl_round_fraction(
+                dec,
+                (pr.min_frac ?? 0u8).to_u64(),
+                (pr.max_frac ?? 3u8).to_u64(),
+                pr.rounding_mode,
+                1u16,
+                pr.trailing_zero_display,
+            )
+            let s_res: (PlDec, i64) = pl_round_significant(
+                dec,
+                (pr.min_sig ?? 1u8).to_u64(),
+                (pr.max_sig ?? 21u8).to_u64(),
+                pr.rounding_mode,
+                pr.trailing_zero_display,
+            )
+            // Smaller rounding magnitude = finer / more precision.
+            if s_res.1 <= f_res.1 { s_res.0 } else { f_res.0 }
+        }
+        .LessPrecision => {
+            let f_res: (PlDec, i64) = pl_round_fraction(
+                dec,
+                (pr.min_frac ?? 0u8).to_u64(),
+                (pr.max_frac ?? 3u8).to_u64(),
+                pr.rounding_mode,
+                1u16,
+                pr.trailing_zero_display,
+            )
+            let s_res: (PlDec, i64) = pl_round_significant(
+                dec,
+                (pr.min_sig ?? 1u8).to_u64(),
+                (pr.max_sig ?? 21u8).to_u64(),
+                pr.rounding_mode,
+                pr.trailing_zero_display,
+            )
+            if s_res.1 >= f_res.1 { s_res.0 } else { f_res.0 }
+        }
+    }
+    let out: bintl.Number = pl_to_number(chosen)
+    if pr.min_int > 1u8 {
+        out.pad_start(pr.min_int)
+    }
+    out
+}
+
+priv fn pl_code_to_cat(code: u8) -> bintl.PluralCategory {
+    match code {
+        0u8 => .Zero
+        1u8 => .One
+        2u8 => .Two
+        3u8 => .Few
+        4u8 => .Many
+        _ => .Other
+    }
+}
+
+/// ECMA-402 `Intl.PluralRules.prototype.select(number)` for `f64` values.
+/// Returns `.Other` for `NaN` and `±Infinity` per ECMA-402.
+pub fn PluralRules.select(pr: PluralRules, value: f64) -> bintl.PluralCategory {
+    if !std.f64.is_finite(value) {
+        return .Other
+    }
+    let .Ok(num) = try bintl.Number.from_f64(value) else {
+        return .Other
+    }
+    pr.select_number(num)
+}
+
+/// Exact decimal overload of `PluralRules.select`.
+pub fn PluralRules.select_number(pr: PluralRules, number: bintl.Number) -> bintl.PluralCategory {
+    let rounded: bintl.Number = pl_format_for_plural(pr, number)
+    pr.core.category(rounded)
+}
+
+/// ECMA-402 `Intl.PluralRules.prototype.selectRange(start, end)` using CLDR 49 `pluralRanges`.
+/// Fails with `IntlError.InvalidNumber` when either operand is `NaN` (matching ECMA-402 RangeError).
+pub fn PluralRules.select_range(pr: PluralRules, start: f64, end: f64) -> bintl.PluralCategory fails { bintl.IntlError } {
+    if std.f64.is_nan(start) || std.f64.is_nan(end) {
+        fail .InvalidNumber("selectRange operands must not be NaN")
+    }
+    let s_cat: u8 = pr.select(start).to_code()
+    let e_cat: u8 = pr.select(end).to_code()
+    pl_code_to_cat(li_plural_range(pr.lang, s_cat, e_cat))
+}
+
+/// Exact decimal overload of `PluralRules.select_range`.
+pub fn PluralRules.select_range_number(pr: PluralRules, start: bintl.Number, end: bintl.Number) -> bintl.PluralCategory {
+    let s_cat: u8 = pr.select_number(start).to_code()
+    let e_cat: u8 = pr.select_number(end).to_code()
+    pl_code_to_cat(li_plural_range(pr.lang, s_cat, e_cat))
+}

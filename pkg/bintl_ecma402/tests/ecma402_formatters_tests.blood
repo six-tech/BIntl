@@ -1,0 +1,717 @@
+namespace bintl_ecma402
+
+// ---------------------------------------------------------------------------
+// Shared test helpers (strictly `fmt_` prefixed to avoid sibling collisions)
+// ---------------------------------------------------------------------------
+
+priv fn fmt_loc(tag: str) -> bintl.Locale {
+    bintl.parse_locale(tag) ?? bintl.Locale {
+        language: "en"
+        script: .None
+        territory: .Some("US")
+        u_extensions: []
+    }
+}
+
+priv fn fmt_parts_summary(parts: [FormatPart]) -> str {
+    let out: str = ""
+    for i in 0u64..parts.len() {
+        if i > 0u64 { out.push("|") }
+        let p: FormatPart = parts[i]
+        out.push(p.kind.as_str())
+        out.push(":")
+        out.push(p.value)
+        if p.unit is .Some(u) {
+            out.push("@")
+            out.push(u)
+        }
+        if p.source is .Some(s) {
+            out.push("#")
+            out.push(s.as_str())
+        }
+    }
+    out
+}
+
+priv fn fmt_make_nf(tag: str, opts: EcmaNumberOptions) -> EcmaNumberFormat needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    EcmaNumberFormat.new(fmt_loc(tag), opts)?
+}
+
+priv fn fmt_num(tag: str, x: f64, opts: EcmaNumberOptions) -> str needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    let nf: EcmaNumberFormat = fmt_make_nf(tag, opts)?
+    let parts: Vec<FormatPart> = nf.format_to_parts_f64(x)
+    let text: str = nf.format_f64(x)
+    assert text == parts_to_str(parts)
+    text
+}
+
+priv fn fmt_make_dtf(tag: str, opts: EcmaDateTimeOptions) -> EcmaDateTimeFormat needs { bintl.LocaleDataProvider, bintl.TimeZoneProvider } fails { bintl.IntlError } {
+    EcmaDateTimeFormat.new(fmt_loc(tag), opts)?
+}
+
+priv layer CalendarSystem.FmtMockCal: bintl.CalendarSystem {
+    fn format_calendar_date(_locale: bintl.Locale, _dt: bintl.DateTime, _options: bintl.DateTimeOptions) -> Option<str> fails { bintl.IntlError } {
+        .None
+    }
+
+    fn project_calendar_date(locale: bintl.Locale, dt: bintl.DateTime) -> Option<bintl.CalendarDate> fails { bintl.IntlError } {
+        let cal: str = locale.u_extension("ca") ?? "gregory"
+        if cal == "buddhist" {
+            return .Some(bintl.CalendarDate {
+                calendar: "buddhist"
+                era: "BE"
+                year: dt.year + 543i32
+                related_iso_year: .None
+                month: dt.month
+                is_leap_month: false
+                month_name_narrow: "O"
+                month_name_short: "Oct"
+                month_name_long: "October"
+                day: dt.day
+            })
+        }
+        if cal == "chinese" {
+            return .Some(bintl.CalendarDate {
+                calendar: "chinese"
+                era: ""
+                year: 43i32
+                related_iso_year: .Some(dt.year)
+                month: 6u8
+                is_leap_month: true
+                month_name_narrow: "6bis"
+                month_name_short: "Mo6bis"
+                month_name_long: "Sixth Month (Leap)"
+                day: 15u8
+            })
+        }
+        .None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// REQ-12: 78 CLDR 49 Numbering Systems + hanidec + arab/arabext overlays
+// ---------------------------------------------------------------------------
+
+test "fmt_numbering_all_78_systems_case_insensitive_and_unique_digits" {
+    assert NUMBERING_SYSTEM_COUNT == 78u64
+    assert NUMBERING_SYSTEM_NAMES.len() == 78u64
+    for name in NUMBERING_SYSTEM_NAMES {
+        let upper: std.bytes.Bytes = std.bytes.Bytes.with_capacity(name.len())
+        for i in 0u64..name.len() {
+            let b: u8 = name.byte(i)
+            upper.push_byte(if b >= 'a' && b <= 'z' { b - 32u8 } else { b })
+        }
+        let upper_s: str = upper.to_str()?
+        let .Some(ns) = lookup_numbering_system(upper_s) else {
+            assert false
+            return
+        }
+        assert ns.name == name
+        // Verify all 10 digits are distinct scalars.
+        for a in 0u64..10u64 {
+            for b in (a + 1u64)..10u64 {
+                assert ns.digits[a] != ns.digits[b]
+            }
+        }
+    }
+
+    // Spot-check supplementary plane (`adlm`), fullwide, and non-contiguous `hanidec`.
+    let .Some(adlm) = lookup_numbering_system("adlm") else { assert false; return }
+    assert adlm.digits[0u64] == 0x1e950u32
+    assert adlm.digits[9u64] == 0x1e959u32
+    assert translate_digits("120", adlm) == "\u{1e951}\u{1e952}\u{1e950}"
+
+    let .Some(fw) = lookup_numbering_system("fullwide") else { assert false; return }
+    assert translate_digits("2026", fw) == "２０２６"
+
+    let .Some(hd) = lookup_numbering_system("hanidec") else { assert false; return }
+    assert translate_digits("0123456789", hd) == "〇一二三四五六七八九"
+
+    // Algorithmic systems and unknown/empty names return `.None`.
+    let bad: [str; 6] = ["roman", "jpan", "ethi", "hans", "bogus", ""]
+    for b in bad {
+        assert lookup_numbering_system(b).is_none()
+    }
+}
+
+test "fmt_numbering_arab_and_arabext_overlays" {
+    provide { bintl.BIntlCore } {
+        let nf_arab: EcmaNumberFormat = fmt_make_nf("en-US-u-nu-arab", EcmaNumberOptions.default())?
+        let parts_arab: Vec<FormatPart> = nf_arab.format_to_parts_f64(-1234.5)
+        assert fmt_parts_summary(parts_arab) == "literal:\u{061c}|minusSign:-|integer:١|group:٬|integer:٢٣٤|decimal:٫|fraction:٥"
+        assert nf_arab.resolved_options().numbering_system == "arab"
+
+        let nf_ext: EcmaNumberFormat = fmt_make_nf("en-US-u-nu-arabext", EcmaNumberOptions.default())?
+        let parts_ext: Vec<FormatPart> = nf_ext.format_to_parts_f64(-1234.5)
+        assert fmt_parts_summary(parts_ext) == "literal:\u{200e}|minusSign:-|literal:\u{200e}|integer:۱|group:٬|integer:۲۳۴|decimal:٫|fraction:۵"
+        assert nf_ext.resolved_options().numbering_system == "arabext"
+
+        // Switching non-Latin locale back to Latin via `-u-nu-latn`.
+        let nf_fa_latn: EcmaNumberFormat = fmt_make_nf("fa-IR-u-nu-latn", EcmaNumberOptions.default())?
+        assert nf_fa_latn.format_f64(1234.5) == "1,234.5"
+        assert nf_fa_latn.resolved_options().numbering_system == "latn"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// REQ-13: Complete ECMA-402 NumberFormat
+// ---------------------------------------------------------------------------
+
+test "fmt_number_decimal_precision_and_special_values" {
+    provide { bintl.BIntlCore } {
+        let def: EcmaNumberOptions = EcmaNumberOptions.default()
+        assert fmt_num("en-US", 1234567.891, def)? == "1,234,567.891"
+        assert fmt_num("en-US", 1.005, EcmaNumberOptions { minimum_fraction_digits: .Some(2u8), maximum_fraction_digits: .Some(2u8) })? == "1.01"
+        assert fmt_num("en-US", -0.0, def)? == "-0"
+        assert fmt_num("en-US", std.f64.NAN, def)? == "NaN"
+        assert fmt_num("en-US", std.f64.INFINITY, def)? == "∞"
+        assert fmt_num("en-US", std.f64.NEG_INFINITY, def)? == "-∞"
+        assert fmt_num("en-US", 1e21, def)? == "1,000,000,000,000,000,000,000"
+
+        // Arbitrary-precision BigInt / exact decimal strings beyond f64 precision.
+        let nf: EcmaNumberFormat = fmt_make_nf("en-US", EcmaNumberOptions { maximum_fraction_digits: .Some(0u8) })?
+        assert nf.format_str("99999999999999999999999999")? == "99,999,999,999,999,999,999,999,999"
+        assert nf.format_i64(std.i64.MIN) == "-9,223,372,036,854,775,808"
+    }
+}
+
+test "fmt_number_all_9_rounding_modes" {
+    provide { bintl.BIntlCore } {
+        let modes: [RoundingMode; 9] = [
+            .Ceil, .Floor, .Expand, .Trunc,
+            .HalfCeil, .HalfFloor, .HalfExpand, .HalfTrunc, .HalfEven,
+        ]
+        // Inputs: [1.5, 2.5, -1.5, -2.5, 1.1, -1.1] rounded to 0 fraction digits.
+        let exp_pos15: [str; 9] = ["2", "1", "2", "1", "2", "1", "2", "1", "2"]
+        let exp_pos25: [str; 9] = ["3", "2", "3", "2", "3", "2", "3", "2", "2"]
+        let exp_neg15: [str; 9] = ["-1", "-2", "-2", "-1", "-1", "-2", "-2", "-1", "-2"]
+        let exp_neg25: [str; 9] = ["-2", "-3", "-3", "-2", "-2", "-3", "-3", "-2", "-2"]
+        let exp_pos11: [str; 9] = ["2", "1", "2", "1", "1", "1", "1", "1", "1"]
+        let exp_neg11: [str; 9] = ["-1", "-2", "-2", "-1", "-1", "-1", "-1", "-1", "-1"]
+
+        for i in 0u64..9u64 {
+            let opts: EcmaNumberOptions = EcmaNumberOptions {
+                minimum_fraction_digits: .Some(0u8)
+                maximum_fraction_digits: .Some(0u8)
+                rounding_mode: modes[i]
+            }
+            assert fmt_num("en-US", 1.5, opts)? == exp_pos15[i]
+            assert fmt_num("en-US", 2.5, opts)? == exp_pos25[i]
+            assert fmt_num("en-US", -1.5, opts)? == exp_neg15[i]
+            assert fmt_num("en-US", -2.5, opts)? == exp_neg25[i]
+            assert fmt_num("en-US", 1.1, opts)? == exp_pos11[i]
+            assert fmt_num("en-US", -1.1, opts)? == exp_neg11[i]
+        }
+    }
+}
+
+test "fmt_number_rounding_increment_priority_and_strip_if_integer" {
+    provide { bintl.BIntlCore } {
+        // roundingIncrement = 5 with halfEven matches Node 24 V8.
+        let inc5_he: EcmaNumberOptions = EcmaNumberOptions {
+            minimum_fraction_digits: .Some(2u8)
+            maximum_fraction_digits: .Some(2u8)
+            rounding_increment: 5u16
+            rounding_mode: .HalfEven
+        }
+        assert fmt_num("en-US", 1.025, inc5_he)? == "1.00"
+        assert fmt_num("en-US", 1.075, inc5_he)? == "1.10"
+        assert fmt_num("en-US", 1.03, inc5_he)? == "1.05"
+
+        // roundingIncrement = 250 with halfExpand.
+        let inc250: EcmaNumberOptions = EcmaNumberOptions {
+            minimum_fraction_digits: .Some(0u8)
+            maximum_fraction_digits: .Some(0u8)
+            rounding_increment: 250u16
+            rounding_mode: .HalfExpand
+        }
+        assert fmt_num("en-US", 125.0, inc250)? == "250"
+        assert fmt_num("en-US", 124.9, inc250)? == "0"
+        assert fmt_num("en-US", 375.0, inc250)? == "500"
+
+        // Invalid roundingIncrement fails cleanly.
+        assert (try fmt_make_nf("en-US", EcmaNumberOptions { rounding_increment: 7u16 })).is_err()
+
+        // roundingPriority: morePrecision vs lessPrecision.
+        let more_opts: EcmaNumberOptions = EcmaNumberOptions {
+            maximum_fraction_digits: .Some(2u8)
+            maximum_significant_digits: .Some(2u8)
+            rounding_priority: .MorePrecision
+        }
+        let less_opts: EcmaNumberOptions = EcmaNumberOptions {
+            maximum_fraction_digits: .Some(2u8)
+            maximum_significant_digits: .Some(2u8)
+            rounding_priority: .LessPrecision
+        }
+        assert fmt_num("en-US", 12.345, more_opts)? == "12.35"
+        assert fmt_num("en-US", 12.345, less_opts)? == "12"
+        assert fmt_num("en-US", 0.001234, more_opts)? == "0.0012"
+        assert fmt_num("en-US", 0.001234, less_opts)? == "0"
+
+        // trailingZeroDisplay: stripIfInteger.
+        let strip_opts: EcmaNumberOptions = EcmaNumberOptions {
+            minimum_fraction_digits: .Some(2u8)
+            maximum_fraction_digits: .Some(2u8)
+            trailing_zero_display: .StripIfInteger
+        }
+        assert fmt_num("en-US", 1.0, strip_opts)? == "1"
+        assert fmt_num("en-US", 1.5, strip_opts)? == "1.50"
+
+        // minimumIntegerDigits padding.
+        assert fmt_num("en-US", 7.0, EcmaNumberOptions { minimum_integer_digits: 4u8, use_grouping: .Some(.False) })? == "0007"
+    }
+}
+
+test "fmt_number_notation_currency_grouping_sign_and_units" {
+    provide { bintl.BIntlCore } {
+        // Scientific & Engineering notation (including carry-over 9.9995 -> 1E1).
+        assert fmt_num("en-US", 12345.0, EcmaNumberOptions { notation: .Scientific })? == "1.235E4"
+        assert fmt_num("en-US", 9.9995, EcmaNumberOptions { notation: .Scientific, maximum_fraction_digits: .Some(2u8) })? == "1E1"
+        assert fmt_num("en-US", 12345.0, EcmaNumberOptions { notation: .Engineering })? == "12.345E3"
+
+        // Compact notation (Short & Long, carry-over 999_999 -> 1M).
+        assert fmt_num("en-US", 1234.0, EcmaNumberOptions { notation: .Compact, compact_display: .Short })? == "1.2K"
+        assert fmt_num("en-US", 999999.0, EcmaNumberOptions { notation: .Compact, compact_display: .Short })? == "1M"
+        assert fmt_num("en-US", 1500000.0, EcmaNumberOptions { notation: .Compact, compact_display: .Long })? == "1.5 million"
+
+        // Currency: Symbol, NarrowSymbol, Code (with NBSP currencySpacing), Name, Accounting.
+        assert fmt_num("en-US", 1234.5, EcmaNumberOptions { style: .Currency, currency: .Some("USD"), currency_display: .Symbol })? == "$$1,234.50"
+        assert fmt_num("en-US", 1234.5, EcmaNumberOptions { style: .Currency, currency: .Some("CAD"), currency_display: .NarrowSymbol })? == "$$1,234.50"
+        assert fmt_num("en-US", 1234.5, EcmaNumberOptions { style: .Currency, currency: .Some("USD"), currency_display: .Code })? == "USD\u{00a0}1,234.50"
+        assert fmt_num("en-US", 1.0, EcmaNumberOptions { style: .Currency, currency: .Some("USD"), currency_display: .Name })? == "1.00 US dollars"
+        assert fmt_num("en-US", 1.0, EcmaNumberOptions { style: .Currency, currency: .Some("USD"), currency_display: .Name, minimum_fraction_digits: .Some(0u8), maximum_fraction_digits: .Some(0u8) })? == "1 US dollar"
+        assert fmt_num("en-US", 5.0, EcmaNumberOptions { style: .Currency, currency: .Some("USD"), currency_display: .Name })? == "5.00 US dollars"
+        assert fmt_num("en-US", 1000.0, EcmaNumberOptions { style: .Currency, currency: .Some("JPY") })? == "¥1,000"
+
+        // Accounting sign: en-US parentheses vs de-DE minus sign.
+        let nf_acct_en: EcmaNumberFormat = fmt_make_nf("en-US", EcmaNumberOptions { style: .Currency, currency: .Some("USD"), currency_sign: .Accounting })?
+        assert nf_acct_en.format_f64(-1234.5) == "($$1,234.50)"
+        let acct_parts: Vec<FormatPart> = nf_acct_en.format_to_parts_f64(-1234.5)
+        assert acct_parts[0u64].kind is .Literal && acct_parts[0u64].value == "("
+        assert acct_parts[acct_parts.len() - 1u64].kind is .Literal && acct_parts[acct_parts.len() - 1u64].value == ")"
+
+        let nf_acct_de: EcmaNumberFormat = fmt_make_nf("de-DE", EcmaNumberOptions { style: .Currency, currency: .Some("EUR"), currency_sign: .Accounting })?
+        assert nf_acct_de.format_f64(-1234.5) == "-1.234,50\u{00a0}€"
+
+        // currencyGroup override in de-AT (`€ 1.234,50` vs decimal `1 234,5`).
+        assert fmt_num("de-AT", 1234.5, EcmaNumberOptions { style: .Currency, currency: .Some("EUR") })? == "€\u{00a0}1.234,50"
+        assert fmt_num("de-AT", 1234.5, EcmaNumberOptions.default())? == "1\u{00a0}234,5"
+
+        // Grouping modes + Indian 3,2,2 grouping (`en-IN`, `hi`, `bn`, `mr`, `ta`).
+        assert fmt_num("en-US", 1234.0, EcmaNumberOptions { use_grouping: .Some(.Min2) })? == "1234"
+        assert fmt_num("en-US", 12345.0, EcmaNumberOptions { use_grouping: .Some(.Min2) })? == "12,345"
+        assert fmt_num("en-US", 1234567.0, EcmaNumberOptions { use_grouping: .Some(.False) })? == "1234567"
+        assert fmt_num("en-IN", 1234567.0, EcmaNumberOptions.default())? == "12,34,567"
+        assert fmt_num("hi-IN", 1234567.0, EcmaNumberOptions.default())? == "12,34,567"
+        assert fmt_num("mr-IN", 1234567.0, EcmaNumberOptions.default())? == "12,34,567"
+        assert fmt_num("ta-IN", 1234567.0, EcmaNumberOptions.default())? == "12,34,567"
+
+        // SignDisplay variants.
+        assert fmt_num("en-US", 5.0, EcmaNumberOptions { sign_display: .Always })? == "+5"
+        assert fmt_num("en-US", 0.0, EcmaNumberOptions { sign_display: .ExceptZero })? == "0"
+        assert fmt_num("en-US", -0.0, EcmaNumberOptions { sign_display: .ExceptZero })? == "0"
+        assert fmt_num("en-US", 5.0, EcmaNumberOptions { sign_display: .ExceptZero })? == "+5"
+        assert fmt_num("en-US", -0.0, EcmaNumberOptions { sign_display: .Negative })? == "0"
+        assert fmt_num("en-US", -5.0, EcmaNumberOptions { sign_display: .Negative })? == "-5"
+        assert fmt_num("en-US", -5.0, EcmaNumberOptions { sign_display: .Never })? == "5"
+
+        // Units (core + extended ECMA-402 units).
+        assert fmt_num("en-US", 5.0, EcmaNumberOptions { style: .Unit, unit: .Some("kilometer"), unit_display: .Long })? == "5 kilometers"
+        assert fmt_num("en-US", 1.0, EcmaNumberOptions { style: .Unit, unit: .Some("celsius"), unit_display: .Long })? == "1 degree Celsius"
+        assert fmt_num("en-US", 25.0, EcmaNumberOptions { style: .Unit, unit: .Some("celsius"), unit_display: .Short })? == "25°C"
+        assert fmt_num("en-US", 100.0, EcmaNumberOptions { style: .Unit, unit: .Some("kilometer-per-hour"), unit_display: .Short })? == "100 km/h"
+        assert fmt_num("en-US", 50.0, EcmaNumberOptions { style: .Unit, unit: .Some("percent"), unit_display: .Short })? == "50%"
+    }
+}
+
+test "fmt_number_format_range_and_resolved_options" {
+    provide { bintl.BIntlCore } {
+        let nf: EcmaNumberFormat = fmt_make_nf("en-US", EcmaNumberOptions { style: .Currency, currency: .Some("USD") })?
+        let eq_parts: Vec<FormatPart> = nf.format_range_to_parts_f64(5.0, 5.0)?
+        assert parts_to_str(eq_parts) == "~$$5.00"
+        assert eq_parts[0u64].kind is .ApproximatelySign
+        assert eq_parts[0u64].source is .Some(.Shared)
+        for p in eq_parts {
+            assert p.source is .Some(.Shared)
+        }
+
+        let diff_parts: Vec<FormatPart> = nf.format_range_to_parts_f64(3.0, 5.0)?
+        assert nf.format_range_f64(3.0, 5.0)? == "$$3.00 – $$5.00"
+        assert diff_parts[0u64].source is .Some(.StartRange)
+        assert diff_parts[diff_parts.len() - 1u64].source is .Some(.EndRange)
+
+        // Plain positive decimal range uses compact `–`.
+        let nf_plain: EcmaNumberFormat = fmt_make_nf("en-US", EcmaNumberOptions.default())?
+        assert nf_plain.format_range_f64(3.0, 5.0)? == "3–5"
+        assert (try nf_plain.format_range_f64(std.f64.NAN, 5.0)).is_err()
+
+        let ro: ResolvedNumberFormatOptions = nf.resolved_options()
+        assert ro.style is .Currency
+        assert ro.currency == .Some("USD")
+        assert ro.minimum_fraction_digits == .Some(2u8)
+        assert ro.maximum_fraction_digits == .Some(2u8)
+        assert ro.rounding_mode is .HalfExpand
+    }
+}
+
+// ---------------------------------------------------------------------------
+// REQ-14: Complete ECMA-402 DateTimeFormat
+// ---------------------------------------------------------------------------
+
+test "fmt_datetime_time_clip_and_option_validation" {
+    assert time_clip(0.0) == .Some(0i64)
+    assert time_clip(-0.0) == .Some(0i64)
+    assert time_clip(1234.9) == .Some(1234i64)
+    assert time_clip(-1234.9) == .Some(-1234i64)
+    assert time_clip(8_640_000_000_000_000.0) == .Some(8_640_000_000_000_000i64)
+    assert time_clip(-8_640_000_000_000_000.0) == .Some(-8_640_000_000_000_000i64)
+    assert time_clip(8_640_000_000_000_001.0).is_none()
+    assert time_clip(std.f64.NAN).is_none()
+    assert time_clip(std.f64.INFINITY).is_none()
+
+    // ToDateTimeOptions populates default Y/M/D for Date and H/M/S for Time.
+    let def_date: EcmaDateTimeOptions = to_datetime_options(EcmaDateTimeOptions.default(), .Date, .Date)
+    assert def_date.year == .Some(.Numeric) && def_date.month == .Some(.Numeric) && def_date.day == .Some(.Numeric)
+    let def_time: EcmaDateTimeOptions = to_datetime_options(EcmaDateTimeOptions.default(), .Time, .Time)
+    assert def_time.hour == .Some(.Numeric) && def_time.minute == .Some(.Numeric) && def_time.second == .Some(.Numeric)
+
+    provide { bintl.BIntlCore } {
+        // Mixing dateStyle with component fields is rejected.
+        let bad: EcmaDateTimeOptions = EcmaDateTimeOptions { date_style: .Some(.Short), year: .Some(.Numeric) }
+        assert (try fmt_make_dtf("en-US", bad)).is_err()
+        // fractionalSecondDigits outside 1..=3 is rejected.
+        assert (try fmt_make_dtf("en-US", EcmaDateTimeOptions { fractional_second_digits: .Some(4u8) })).is_err()
+    }
+}
+
+test "fmt_datetime_skeletons_h24_zone_names_cjk_and_calendars" {
+    // 2026-10-16 (Friday) 00:05:09.678 UTC = 1792109109678 ms
+    let midnight_ms: f64 = 1_792_109_109_678.0
+    // 2026-10-16 (Friday) 15:04:05.678 UTC = 1792163045678 ms
+    let afternoon_ms: f64 = 1_792_163_045_678.0
+
+    provide { bintl.BIntlCore } {
+        // All 4 hour cycles, specifically proving `h24` renders midnight as `24`.
+        let h24_fmt: EcmaDateTimeFormat = fmt_make_dtf("en-US", EcmaDateTimeOptions {
+            hour: .Some(.Numeric)
+            minute: .Some(.TwoDigit)
+            hour_cycle: .Some(.H24)
+            time_zone: .Some("UTC")
+        })?
+        assert h24_fmt.format(midnight_ms)? == "24:05"
+        assert h24_fmt.resolved_options().hour_cycle == .Some(.H24)
+        assert h24_fmt.resolved_options().hour12 == .Some(false)
+
+        let h23_fmt: EcmaDateTimeFormat = fmt_make_dtf("en-US", EcmaDateTimeOptions {
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            hour_cycle: .Some(.H23)
+            time_zone: .Some("UTC")
+        })?
+        assert h23_fmt.format(midnight_ms)? == "00:05"
+
+        let h12_fmt: EcmaDateTimeFormat = fmt_make_dtf("en-US", EcmaDateTimeOptions {
+            hour: .Some(.Numeric)
+            minute: .Some(.TwoDigit)
+            hour_cycle: .Some(.H12)
+            time_zone: .Some("UTC")
+        })?
+        assert h12_fmt.format(midnight_ms)? == "12:05\u{202f}AM"
+
+        let h11_fmt: EcmaDateTimeFormat = fmt_make_dtf("en-US", EcmaDateTimeOptions {
+            hour: .Some(.Numeric)
+            minute: .Some(.TwoDigit)
+            hour_cycle: .Some(.H11)
+            time_zone: .Some("UTC")
+        })?
+        assert h11_fmt.format(midnight_ms)? == "0:05\u{202f}AM"
+
+        // Fractional second digits (1..=3) + era + weekday + dayPeriod.
+        let frac_fmt: EcmaDateTimeFormat = fmt_make_dtf("en-US", EcmaDateTimeOptions {
+            hour: .Some(.TwoDigit)
+            minute: .Some(.TwoDigit)
+            second: .Some(.TwoDigit)
+            fractional_second_digits: .Some(3u8)
+            hour_cycle: .Some(.H23)
+            time_zone: .Some("UTC")
+        })?
+        assert frac_fmt.format(afternoon_ms)? == "15:04:05.678"
+
+        let era_fmt: EcmaDateTimeFormat = fmt_make_dtf("en-US", EcmaDateTimeOptions {
+            era: .Some(.Short)
+            year: .Some(.Numeric)
+            month: .Some(.Short)
+            day: .Some(.Numeric)
+            time_zone: .Some("UTC")
+        })?
+        assert era_fmt.format(afternoon_ms)? == "Oct 16, 2026 AD"
+
+        // All 6 timeZoneName styles with UTC and fixed offset `+05:30` (ToDateTimeOptions adds default M/d/y).
+        let tz_styles: [ZoneNameStyle; 6] = [.Short, .Long, .ShortOffset, .LongOffset, .ShortGeneric, .LongGeneric]
+        let exp_utc: [str; 6] = [
+            "10/16/2026, UTC",
+            "10/16/2026, Coordinated Universal Time",
+            "10/16/2026, GMT",
+            "10/16/2026, GMT",
+            "10/16/2026, UTC",
+            "10/16/2026, Coordinated Universal Time",
+        ]
+        let exp_ist: [str; 6] = [
+            "10/16/2026, GMT+5:30",
+            "10/16/2026, GMT+05:30",
+            "10/16/2026, GMT+5:30",
+            "10/16/2026, GMT+05:30",
+            "10/16/2026, GMT+5:30",
+            "10/16/2026, GMT+05:30",
+        ]
+        for i in 0u64..6u64 {
+            let z_utc: EcmaDateTimeFormat = fmt_make_dtf("en-US", EcmaDateTimeOptions {
+                time_zone_name: .Some(tz_styles[i])
+                time_zone: .Some("UTC")
+            })?
+            assert z_utc.format(afternoon_ms)? == exp_utc[i]
+
+            let z_ist: EcmaDateTimeFormat = fmt_make_dtf("en-US", EcmaDateTimeOptions {
+                time_zone_name: .Some(tz_styles[i])
+                time_zone: .Some("+05:30")
+            })?
+            assert z_ist.format(afternoon_ms)? == exp_ist[i]
+        }
+
+        // dateStyle + timeStyle.
+        let ds_fmt: EcmaDateTimeFormat = fmt_make_dtf("en-US", EcmaDateTimeOptions {
+            date_style: .Some(.Full)
+            time_style: .Some(.Short)
+            time_zone: .Some("UTC")
+        })?
+        assert ds_fmt.format(afternoon_ms)? == "Friday, October 16, 2026 at 3:04\u{202f}PM"
+
+        // CJK numeric YMD, YM trailing-sep trim, and year-only unit suffix (matching Node 24 V8).
+        let cjk_ymd_opts: EcmaDateTimeOptions = EcmaDateTimeOptions {
+            year: .Some(.Numeric)
+            month: .Some(.Numeric)
+            day: .Some(.Numeric)
+            time_zone: .Some("UTC")
+        }
+        assert fmt_make_dtf("zh-CN", cjk_ymd_opts)?.format(afternoon_ms)? == "2026/10/16"
+        assert fmt_make_dtf("ja-JP", cjk_ymd_opts)?.format(afternoon_ms)? == "2026/10/16"
+        assert fmt_make_dtf("ko-KR", cjk_ymd_opts)?.format(afternoon_ms)? == "2026. 10. 16."
+
+        let cjk_ym_opts: EcmaDateTimeOptions = EcmaDateTimeOptions {
+            year: .Some(.Numeric)
+            month: .Some(.Numeric)
+            time_zone: .Some("UTC")
+        }
+        assert fmt_make_dtf("zh-CN", cjk_ym_opts)?.format(afternoon_ms)? == "2026/10"
+        assert fmt_make_dtf("ja-JP", cjk_ym_opts)?.format(afternoon_ms)? == "2026/10"
+        assert fmt_make_dtf("ko-KR", cjk_ym_opts)?.format(afternoon_ms)? == "2026. 10."
+
+        let cjk_y_opts: EcmaDateTimeOptions = EcmaDateTimeOptions {
+            year: .Some(.Numeric)
+            time_zone: .Some("UTC")
+        }
+        assert fmt_make_dtf("zh-CN", cjk_y_opts)?.format(afternoon_ms)? == "2026年"
+        assert fmt_make_dtf("ja-JP", cjk_y_opts)?.format(afternoon_ms)? == "2026年"
+        assert fmt_make_dtf("ko-KR", cjk_y_opts)?.format(afternoon_ms)? == "2026년"
+
+        // Range formatting: equal endpoints (all Shared), same-day time range, and day range.
+        let dt_range_same_day: EcmaDateTimeFormat = fmt_make_dtf("en-US", EcmaDateTimeOptions {
+            year: .Some(.Numeric)
+            month: .Some(.Short)
+            day: .Some(.Numeric)
+            hour: .Some(.Numeric)
+            minute: .Some(.TwoDigit)
+            time_zone: .Some("UTC")
+        })?
+        // 2026-01-10 09:00 UTC to 11:30 UTC
+        let r_start: f64 = 1_768_035_600_000.0
+        let r_end: f64 = 1_768_044_600_000.0
+        let r_parts: Vec<FormatPart> = dt_range_same_day.format_range_to_parts(r_start, r_end)?
+        assert parts_to_str(r_parts) == "Jan 10, 2026, 9:00\u{2009}–\u{2009}11:30\u{202f}AM"
+        assert r_parts[0u64].source is .Some(.Shared)
+        assert r_parts[r_parts.len() - 1u64].source is .Some(.Shared)
+
+        let dt_med: EcmaDateTimeFormat = fmt_make_dtf("en-US", EcmaDateTimeOptions {
+            date_style: .Some(.Medium)
+            time_zone: .Some("UTC")
+        })?
+        let eq_r: Vec<FormatPart> = dt_med.format_range_to_parts(r_start, r_start)?
+        assert parts_to_str(eq_r) == "Jan 10, 2026"
+        for p in eq_r { assert p.source is .Some(.Shared) }
+        // Reversed range fails.
+        assert (try dt_med.format_range(r_end, r_start)).is_err()
+    }
+
+    // CalendarSystem.project_calendar_date integration (Buddhist era + Chinese relatedYear/leap month).
+    provide { bintl.LocaleDataProvider.Core, bintl.TimeZoneProvider.Utc, CalendarSystem.FmtMockCal } {
+        let bud: EcmaDateTimeFormat = fmt_make_dtf("en-US", EcmaDateTimeOptions {
+            calendar: .Some("buddhist")
+            year: .Some(.Numeric)
+            month: .Some(.Short)
+            day: .Some(.Numeric)
+            era: .Some(.Short)
+            time_zone: .Some("UTC")
+        })?
+        assert bud.format(afternoon_ms)? == "Oct 16, BE 2569"
+
+        let chn: EcmaDateTimeFormat = fmt_make_dtf("en-US", EcmaDateTimeOptions {
+            calendar: .Some("chinese")
+            year: .Some(.Numeric)
+            month: .Some(.Long)
+            day: .Some(.Numeric)
+            time_zone: .Some("UTC")
+        })?
+        let chn_parts: Vec<FormatPart> = chn.format_to_parts(afternoon_ms)?
+        let saw_related: bool = false
+        for p in chn_parts {
+            if p.kind is .RelatedYear && p.value == "2026" { saw_related = true }
+        }
+        assert saw_related
+    }
+}
+
+// ---------------------------------------------------------------------------
+// REQ-15: RelativeTimeFormat & ListFormat
+// ---------------------------------------------------------------------------
+
+test "fmt_rel_list_relative_time_parts_neg0_and_post_rounding_plural" {
+    provide { bintl.BIntlCore } {
+        let rtf_always: EcmaRelativeTimeFormat = EcmaRelativeTimeFormat.new(fmt_loc("en-US"), EcmaRelativeTimeOptions {
+            style: .Long
+            numeric: .Always
+        })?
+        // `unit` is attached to ALL non-literal parts and omitted on literal parts.
+        let parts: Vec<FormatPart> = rtf_always.format_to_parts(-1000.0, .Day)?
+        assert fmt_parts_summary(parts) == "integer:1@day|group:,@day|integer:000@day|literal: days ago"
+        assert rtf_always.format(-1000.0, .Day)? == "1,000 days ago"
+
+        // `-0.0` is past under `always` ("0 days ago"), and `"today"` under `auto`.
+        assert rtf_always.format(-0.0, .Day)? == "0 days ago"
+        assert rtf_always.format(0.0, .Day)? == "in 0 days"
+
+        let rtf_auto: EcmaRelativeTimeFormat = EcmaRelativeTimeFormat.new(fmt_loc("en-US"), EcmaRelativeTimeOptions {
+            style: .Long
+            numeric: .Auto
+        })?
+        assert rtf_auto.format(-0.0, .Day)? == "today"
+        assert rtf_auto.format(-1.0, .Day)? == "yesterday"
+        let auto_parts: Vec<FormatPart> = rtf_auto.format_to_parts(-1.0, .Day)?
+        assert auto_parts.len() == 1u64 && auto_parts[0u64].kind is .Literal && auto_parts[0u64].unit.is_none()
+
+        // Post-rounding plural selection: `1.0001` and `0.9999` round to `"1"` -> singular `"day"`.
+        assert rtf_always.format(1.0001, .Day)? == "in 1 day"
+        assert rtf_always.format(0.9999, .Day)? == "in 1 day"
+        assert rtf_always.format(-0.9999, .Hour)? == "1 hour ago"
+        assert rtf_always.format(1.5, .Day)? == "in 1.5 days"
+
+        // Short & Narrow styles + non-finite rejection + unit parser.
+        let rtf_narrow: EcmaRelativeTimeFormat = EcmaRelativeTimeFormat.new(fmt_loc("en-US"), EcmaRelativeTimeOptions {
+            style: .Narrow
+            numeric: .Always
+        })?
+        assert rtf_narrow.format(-3.0, .Second)? == "3 s ago" || rtf_narrow.format(-3.0, .Second)? == "3s ago"
+        assert (try rtf_always.format(std.f64.NAN, .Day)).is_err()
+        assert parse_relative_unit("days")? is .Day
+        assert parse_relative_unit("quarter")? is .Quarter
+        assert rtf_always.resolved_options().numbering_system == "latn"
+    }
+}
+
+test "fmt_rel_list_list_format_parts_types_and_styles" {
+    provide { bintl.BIntlCore } {
+        let items: Vec<str> = ["apples", "oranges", "pears"]
+
+        let conj_long: EcmaListFormat = EcmaListFormat.new(fmt_loc("en-US"), EcmaListOptions { list_type: .And, style: .Long })
+        let parts: Vec<FormatPart> = conj_long.format_to_parts(items)
+        assert fmt_parts_summary(parts) == "element:apples|literal:, |element:oranges|literal:, and |element:pears"
+        assert conj_long.format(items) == "apples, oranges, and pears"
+        assert conj_long.format([]) == ""
+        assert conj_long.format(["apples"]) == "apples"
+        assert conj_long.format(["apples", "oranges"]) == "apples and oranges"
+
+        let conj_short: EcmaListFormat = EcmaListFormat.new(fmt_loc("en-US"), EcmaListOptions { list_type: .And, style: .Short })
+        assert conj_short.format(items) == "apples, oranges, & pears"
+
+        let conj_narrow: EcmaListFormat = EcmaListFormat.new(fmt_loc("en-US"), EcmaListOptions { list_type: .And, style: .Narrow })
+        assert conj_narrow.format(items) == "apples, oranges, pears"
+
+        let disj: EcmaListFormat = EcmaListFormat.new(fmt_loc("en-US"), EcmaListOptions { list_type: .Or, style: .Long })
+        assert disj.format(items) == "apples, oranges, or pears"
+
+        let unit_narrow: EcmaListFormat = EcmaListFormat.new(fmt_loc("en-US"), EcmaListOptions { list_type: .Unit, style: .Narrow })
+        assert unit_narrow.format(["10", "m", "s"]) == "10 m s"
+
+        // en-GB omits Oxford comma; Spanish contextual `y -> e` and `o -> u`.
+        let gb_conj: EcmaListFormat = EcmaListFormat.new(fmt_loc("en-GB"), EcmaListOptions { list_type: .And, style: .Long })
+        assert gb_conj.format(items) == "apples, oranges and pears"
+        let es_conj: EcmaListFormat = EcmaListFormat.new(fmt_loc("es-ES"), EcmaListOptions { list_type: .And, style: .Long })
+        assert es_conj.format(["padres", "hijos"]) == "padres e hijos"
+        let es_disj: EcmaListFormat = EcmaListFormat.new(fmt_loc("es-ES"), EcmaListOptions { list_type: .Or, style: .Long })
+        assert es_disj.format(["siete", "ocho"]) == "siete u ocho"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// REQ-16: ECMA-402 DurationFormat
+// ---------------------------------------------------------------------------
+
+test "fmt_duration_all_units_styles_digital_fractional_and_parts" {
+    provide { bintl.BIntlCore } {
+        // Long style.
+        let df_long: EcmaDurationFormat = EcmaDurationFormat.new(fmt_loc("en-US"), DurationFormatOptions { style: .Long })?
+        assert df_long.format(Duration { hours: 1i64, minutes: 46i64, seconds: 40i64 })? == "1 hour, 46 minutes, 40 seconds"
+
+        // Short style & negative duration (minus sign ONLY on first displayed unit).
+        let df_short: EcmaDurationFormat = EcmaDurationFormat.new(fmt_loc("en-US"), DurationFormatOptions { style: .Short })?
+        assert df_short.format(Duration { hours: -1i64, minutes: -30i64 })? == "-1 hr, 30 min"
+
+        // Narrow style across all 10 units.
+        let df_narrow: EcmaDurationFormat = EcmaDurationFormat.new(fmt_loc("en-US"), DurationFormatOptions { style: .Narrow })?
+        let all10: Duration = Duration {
+            years: 1i64
+            months: 2i64
+            weeks: 3i64
+            days: 4i64
+            hours: 5i64
+            minutes: 6i64
+            seconds: 7i64
+            milliseconds: 8i64
+            microseconds: 9i64
+            nanoseconds: 10i64
+        }
+        let all10_str: str = df_narrow.format(all10)?
+        assert all10_str.contains("1") && all10_str.contains("8") && all10_str.contains("9") && all10_str.contains("10")
+
+        // Digital style: default hours=0 always shown, sub-seconds folded onto seconds.
+        let df_dig: EcmaDurationFormat = EcmaDurationFormat.new(fmt_loc("en-US"), DurationFormatOptions { style: .Digital })?
+        assert df_dig.format(Duration { hours: 1i64, minutes: 2i64, seconds: 3i64, milliseconds: 450i64 })? == "1:02:03.45"
+        assert df_dig.format(Duration { minutes: 5i64, seconds: 3i64 })? == "0:05:03"
+        let dig_parts: Vec<FormatPart> = df_dig.format_to_parts(Duration { hours: 1i64, minutes: 2i64, seconds: 3i64 })?
+        assert fmt_parts_summary(dig_parts) == "integer:1@hour|literal::|integer:02@minute|literal::|integer:03@second"
+
+        // Digital with explicit `fractional_digits: 2` truncates toward zero (3s 456ms -> 0:00:03.45).
+        let df_frac2: EcmaDurationFormat = EcmaDurationFormat.new(fmt_loc("en-US"), DurationFormatOptions {
+            style: .Digital
+            fractional_digits: .Some(2u8)
+        })?
+        assert df_frac2.format(Duration { seconds: 3i64, milliseconds: 456i64 })? == "0:00:03.45"
+
+        // Per-unit display: Always shows zero units.
+        let df_always: EcmaDurationFormat = EcmaDurationFormat.new(fmt_loc("en-US"), DurationFormatOptions {
+            style: .Short
+            days_display: .Some(.Always)
+        })?
+        assert df_always.format(Duration { hours: 2i64 })? == "0 day, 2 hr" || df_always.format(Duration { hours: 2i64 })? == "0 days, 2 hr"
+
+        // Mixed-sign durations are rejected.
+        assert (try df_short.format(Duration { hours: 1i64, minutes: -5i64 })).is_err()
+
+        // Resolved options reflect resolved defaults.
+        let ro: ResolvedDurationFormatOptions = df_dig.resolved_options()
+        assert ro.style is .Digital
+        assert ro.hours is .Numeric
+        assert ro.minutes is .TwoDigit
+        assert ro.seconds is .TwoDigit
+        assert ro.milliseconds is .Numeric
+    }
+}

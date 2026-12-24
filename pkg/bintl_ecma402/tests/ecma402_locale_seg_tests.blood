@@ -1,0 +1,676 @@
+namespace bintl_ecma402
+
+priv fn lseg_loc(tag: str) -> bintl.Locale {
+    (try bintl.parse_locale(tag)).ok() ?? bintl.Locale {
+        language: "en"
+        script: .None
+        territory: .Some("US")
+        u_extensions: []
+    }
+}
+
+priv layer LsegMockTz: bintl.TimeZoneProvider {
+    fn resolve_offset(zone: str, _unix_secs: i64) -> bintl.ZoneOffsetInfo fails { bintl.IntlError } {
+        if zone == "Europe/Zagreb" {
+            return bintl.ZoneOffsetInfo { offset_secs: 3600i32, is_dst: false, abbrev: "CET" }
+        }
+        bintl.parse_fixed_offset_zone(zone) ?? fail .InvalidDateTime("unknown zone: $zone")
+    }
+
+    fn canonicalize_zone(zone: str) -> str fails { bintl.IntlError } {
+        if zone == "Europe/Zagreb" { return "Europe/Zagreb" }
+        bintl.canonicalize_fixed_offset_zone(zone) ?? fail .InvalidDateTime("unknown zone: $zone")
+    }
+
+    fn supported_time_zones() -> Vec<str> {
+        ["America/New_York", "Asia/Kolkata", "Europe/Zagreb", "UTC"]
+    }
+
+    fn local_time_zone() -> str {
+        "Europe/Zagreb"
+    }
+}
+
+priv fn lseg_assert_words(text: str, expected: [(str, bool)]) {
+    let seg: Segmenter = Segmenter.new(lseg_loc("en-US"), .Word)
+    let got: Vec<Segment> = seg.segment(text)
+    assert(got.len() == expected.len())
+    let expected_byte: u64 = 0u64
+    for i in 0u64..expected.len() {
+        assert(got[i].segment == expected[i].0)
+        assert(got[i].index == expected_byte)
+        assert(got[i].is_word_like == .Some(expected[i].1))
+        expected_byte += got[i].segment.len()
+    }
+}
+
+priv fn lseg_assert_sentences(text: str, expected: [str]) {
+    let seg: Segmenter = Segmenter.new(lseg_loc("en-US"), .Sentence)
+    let got: Vec<Segment> = seg.segment(text)
+    assert(got.len() == expected.len())
+    let expected_byte: u64 = 0u64
+    for i in 0u64..expected.len() {
+        assert(got[i].segment == expected[i])
+        assert(got[i].index == expected_byte)
+        assert(got[i].is_word_like.is_none())
+        expected_byte += got[i].segment.len()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// REQ-17: IntlLocale + get_canonical_locales / supported_locales_of / supported_values_of
+// ---------------------------------------------------------------------------
+
+test "lseg_locale_maximize_minimize" {
+    assert(LI_LIKELY_ZSTD_BYTES > 15000u64 && LI_LIKELY_ZSTD_BYTES <= 32768u64)
+
+    let en: IntlLocale = IntlLocale.new("en")?
+    assert(en.maximize().to_str() == "en-Latn-US")
+    assert(en.minimize().to_str() == "en")
+
+    let en_us: IntlLocale = IntlLocale.new("en-US")?
+    assert(en_us.maximize().to_str() == "en-Latn-US")
+    assert(en_us.minimize().to_str() == "en")
+
+    let en_gb: IntlLocale = IntlLocale.new("en-GB")?
+    assert(en_gb.maximize().to_str() == "en-Latn-GB")
+    assert(en_gb.minimize().to_str() == "en-GB")
+
+    let zh_tw: IntlLocale = IntlLocale.new("zh-TW")?
+    assert(zh_tw.maximize().to_str() == "zh-Hant-TW")
+    assert(zh_tw.minimize().to_str() == "zh-TW")
+
+    let zh_hk: IntlLocale = IntlLocale.new("zh-Hant-HK")?
+    assert(zh_hk.maximize().to_str() == "zh-Hant-HK")
+    assert(zh_hk.minimize().to_str() == "zh-HK")
+
+    let zh_cn: IntlLocale = IntlLocale.new("zh-CN")?
+    assert(zh_cn.maximize().to_str() == "zh-Hans-CN")
+    assert(zh_cn.minimize().to_str() == "zh")
+
+    let sr_me: IntlLocale = IntlLocale.new("sr-ME")?
+    assert(sr_me.maximize().to_str() == "sr-Latn-ME")
+    assert(sr_me.minimize().to_str() == "sr-ME")
+
+    let sr_latn: IntlLocale = IntlLocale.new("sr-Latn-RS")?
+    assert(sr_latn.maximize().to_str() == "sr-Latn-RS")
+    assert(sr_latn.minimize().to_str() == "sr-Latn")
+
+    let und_aq: IntlLocale = IntlLocale.new("und-AQ")?
+    assert(und_aq.maximize().to_str() == "en-Latn-AQ")
+    assert(und_aq.minimize().to_str() == "en-AQ")
+
+    let und_us: IntlLocale = IntlLocale.new("und-US")?
+    assert(und_us.maximize().to_str() == "en-Latn-US")
+    assert(und_us.minimize().to_str() == "en")
+
+    let und_cyrl: IntlLocale = IntlLocale.new("und-Cyrl")?
+    assert(und_cyrl.maximize().to_str() == "ru-Cyrl-RU")
+    assert(und_cyrl.minimize().to_str() == "ru")
+
+    let hr: IntlLocale = IntlLocale.new("hr-HR")?
+    assert(hr.maximize().to_str() == "hr-Latn-HR")
+    assert(hr.minimize().to_str() == "hr")
+
+    // Preserve -u- extensions across maximize() and minimize()
+    let ext: IntlLocale = IntlLocale.new("en-US-u-ca-gregory-hc-h23-kn")?
+    assert(ext.maximize().to_str() == "en-Latn-US-u-ca-gregory-hc-h23-kn")
+    assert(ext.minimize().to_str() == "en-u-ca-gregory-hc-h23-kn")
+    let bad_cal_tag = try IntlLocale.new("en-US-u-ca-gregorian")
+    assert(bad_cal_tag.is_err())
+}
+
+test "lseg_locale_options_and_accessors" {
+    let opts: IntlLocaleOptions = IntlLocaleOptions {
+        r#region: .Some("gb")
+        calendar: .Some("hebrew")
+        collation: .Some("phonebk")
+        hour_cycle: .Some(.H23)
+        case_first: .Some("upper")
+        numeric: .Some(true)
+        numbering_system: .Some("arab")
+    }
+    let loc: IntlLocale = IntlLocale.new("en-US", opts)?
+    assert(loc.language() == "en")
+    assert(loc.script().is_none())
+    assert(loc.r#region() == .Some("GB"))
+    assert(loc.territory() == .Some("GB"))
+    assert(loc.base_name() == "en-GB")
+    assert(loc.calendar() == .Some("hebrew"))
+    assert(loc.collation() == .Some("phonebk"))
+    assert(loc.hour_cycle() == .Some(.H23))
+    assert(loc.case_first() == .Some("upper"))
+    assert(loc.numeric())
+    assert(loc.numbering_system() == .Some("arab"))
+    assert(loc.to_str() == "en-GB-u-ca-hebrew-co-phonebk-hc-h23-kf-upper-kn-nu-arab")
+
+    let bad_kf = try IntlLocale.new("en", IntlLocaleOptions { case_first: .Some("bogus") })
+    assert(bad_kf.is_err())
+    let bad_sc = try IntlLocale.new("en", IntlLocaleOptions { script: .Some("1234") })
+    assert(bad_sc.is_err())
+}
+
+test "lseg_locale_info_getters" {
+    // week_info
+    let w_en: WeekInfo = IntlLocale.new("en")?.week_info()
+    assert(w_en.first_day == 7u8 && w_en.weekend == [6u8, 7u8] && w_en.minimal_days == 1u8)
+
+    let w_gb: WeekInfo = IntlLocale.new("en-GB")?.week_info()
+    assert(w_gb.first_day == 1u8 && w_gb.weekend == [6u8, 7u8] && w_gb.minimal_days == 4u8)
+
+    let w_in: WeekInfo = IntlLocale.new("en-IN")?.week_info()
+    assert(w_in.first_day == 7u8 && w_in.weekend == [7u8] && w_in.minimal_days == 1u8)
+
+    let w_eg: WeekInfo = IntlLocale.new("ar-EG")?.week_info()
+    assert(w_eg.first_day == 6u8 && w_eg.weekend == [5u8, 6u8])
+
+    let w_ir: WeekInfo = IntlLocale.new("fa-IR")?.week_info()
+    assert(w_ir.first_day == 6u8 && w_ir.weekend == [5u8])
+
+    // hour_cycles
+    assert(IntlLocale.new("en-US")?.hour_cycles() == [.H12])
+    assert(IntlLocale.new("en-GB")?.hour_cycles() == [.H23])
+    assert(IntlLocale.new("hr-HR")?.hour_cycles() == [.H23])
+    assert(IntlLocale.new("en-US-u-hc-h24")?.hour_cycles() == [.H24])
+
+    // calendars
+    assert(IntlLocale.new("en-US")?.calendars() == ["gregory"])
+    assert(IntlLocale.new("th-TH")?.calendars() == ["buddhist", "gregory"])
+    let ir_cals: Vec<str> = IntlLocale.new("fa-IR")?.calendars()
+    assert(ir_cals[0u64] == "persian" && ir_cals.contains("gregory"))
+    let il_cals: Vec<str> = IntlLocale.new("he-IL")?.calendars()
+    assert(il_cals.contains("gregory") && il_cals.contains("hebrew"))
+    let tw_cals: Vec<str> = IntlLocale.new("zh-TW")?.calendars()
+    assert(tw_cals.contains("roc") && tw_cals.contains("chinese"))
+    assert(IntlLocale.new("en-US-u-ca-japanese")?.calendars() == ["japanese"])
+
+    // numbering_systems
+    assert(IntlLocale.new("en-US")?.numbering_systems() == ["latn"])
+    assert(IntlLocale.new("ar-EG")?.numbering_systems() == ["arab"])
+    assert(IntlLocale.new("ar-MA")?.numbering_systems() == ["latn"])
+    assert(IntlLocale.new("fa-IR")?.numbering_systems() == ["arabext"])
+    assert(IntlLocale.new("bn-BD")?.numbering_systems() == ["beng"])
+    assert(IntlLocale.new("en-US-u-nu-deva")?.numbering_systems() == ["deva"])
+
+    // text_info
+    assert(IntlLocale.new("en-US")?.text_info().direction == .Ltr)
+    assert(IntlLocale.new("hr-HR")?.text_info().direction == .Ltr)
+    assert(IntlLocale.new("ar-EG")?.text_info().direction == .Rtl)
+    assert(IntlLocale.new("he-IL")?.text_info().direction == .Rtl)
+    assert(IntlLocale.new("fa-IR")?.text_info().direction == .Rtl)
+    assert(IntlLocale.new("ur-PK")?.text_info().direction == .Rtl)
+
+    // time_zones
+    assert(IntlLocale.new("en")?.time_zones().is_none())
+    assert(IntlLocale.new("en-GB")?.time_zones() == .Some(["Europe/London"]))
+    assert(IntlLocale.new("hr-HR")?.time_zones() == .Some(["Europe/Zagreb"]))
+    let .Some(us_tzs) = IntlLocale.new("en-US")?.time_zones() else {
+        assert(false)
+        return
+    }
+    assert(us_tzs.contains("America/New_York") && us_tzs.contains("Pacific/Honolulu"))
+    // Legacy territory alias DD -> DE
+    let .Some(dd_tzs) = IntlLocale.new("de-DD")?.time_zones() else {
+        assert(false)
+        return
+    }
+    assert(dd_tzs.contains("Europe/Berlin"))
+}
+
+test "lseg_locale_namespace_helpers" {
+    provide { bintl.BIntlCore } {
+        let canon: Vec<str> = get_canonical_locales(["en-us", "EN_GB", "iw-il", "in-id", "en-US"])?
+        assert(canon == ["en-US", "en-GB", "he-IL", "id-ID"])
+
+        let supp: Vec<str> = supported_locales_of(
+            ["hr-HR", "de-AT", "zz-ZZ", "en-US-u-nu-arab"],
+            ["en", "de", "hr"],
+        )?
+        assert(supp == ["hr-HR", "de-AT", "en-US-u-nu-arab"])
+
+        let cals: Vec<str> = supported_values_of("calendar")?
+        assert(cals.len() == 16u64 && cals.contains("gregory") && cals.contains("islamic-umalqura") && cals.contains("chinese"))
+
+        let cols: Vec<str> = supported_values_of("collation")?
+        assert(cols.len() == 12u64 && cols.contains("phonebk") && cols.contains("pinyin"))
+
+        let curs: Vec<str> = supported_values_of("currency")?
+        assert(curs.len() >= 150u64 && curs.contains("USD") && curs.contains("EUR") && curs.contains("JPY"))
+
+        let nus: Vec<str> = supported_values_of("numberingSystem")?
+        assert(nus.len() == 78u64 && nus.contains("latn") && nus.contains("arab") && nus.contains("hanidec") && nus.contains("wcho"))
+
+        let units: Vec<str> = supported_values_of("unit")?
+        assert(units.len() == 45u64 && units.contains("kilometer") && units.contains("celsius") && units.contains("percent"))
+
+        // Default BIntlCore TimeZoneProvider.Utc
+        assert(supported_values_of("timeZone")? == ["UTC"])
+
+        let bad_key = try supported_values_of("notAKey")
+        assert(bad_key.is_err())
+    }
+
+    // Custom TimeZoneProvider delegation
+    provide { LsegMockTz } {
+        assert(supported_values_of("timeZone")? == ["America/New_York", "Asia/Kolkata", "Europe/Zagreb", "UTC"])
+    }
+}
+
+// ---------------------------------------------------------------------------
+// REQ-18: DisplayNames (all 7 types × Long/Short/Narrow + fallback + resolved_options)
+// ---------------------------------------------------------------------------
+
+test "lseg_display_names_all_7_types_and_3_styles" {
+    provide { bintl.BIntlCore } {
+        let en: bintl.Locale = lseg_loc("en-US")
+        let de: bintl.Locale = lseg_loc("de-DE")
+
+        // 1. Language (Dialect vs Standard)
+        let dn_lang: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .Language, style: .Long })
+        assert(dn_lang.of("hr")? == .Some("Croatian"))
+        assert(dn_lang.of("en-GB")? == .Some("British English"))
+        let dn_std: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .Language, style: .Long, language_display: .Standard })
+        assert(dn_std.of("en-GB")? == .Some("English (United Kingdom)"))
+
+        // 2. Dialect
+        let dn_dial: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .Dialect, style: .Long })
+        assert(dn_dial.of("en-GB")? == .Some("British English"))
+
+        // 3. Region (Long, Short, Narrow)
+        let dn_reg_l: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .Region, style: .Long })
+        let dn_reg_s: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .Region, style: .Short })
+        let dn_reg_n: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .Region, style: .Narrow })
+        assert(dn_reg_l.of("GB")? == .Some("United Kingdom"))
+        assert(dn_reg_s.of("GB")? == .Some("UK"))
+        assert(dn_reg_n.of("GB")? == .Some("UK"))
+
+        // 4. Script
+        let dn_scr: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .Script, style: .Long })
+        assert(dn_scr.of("Cyrl")? == .Some("Cyrillic"))
+        assert(dn_scr.of("latn")? == .Some("Latin"))
+
+        // 5. Currency (Long, Short, Narrow)
+        let dn_cur_l: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .Currency, style: .Long })
+        let dn_cur_s: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .Currency, style: .Short })
+        let dn_cur_n: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .Currency, style: .Narrow })
+        assert(dn_cur_l.of("usd")? == .Some("US Dollar"))
+        assert(dn_cur_s.of("EUR")? == .Some("€"))
+        assert(dn_cur_n.of("USD")? == .Some("$$"))
+        let dn_cur_de: DisplayNames = DisplayNames.new(de, DisplayNamesOptions { kind: .Currency, style: .Long })
+        assert(dn_cur_de.of("USD")? == .Some("US-Dollar"))
+
+        // 6. Calendar
+        let dn_cal_en: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .Calendar, style: .Long })
+        let dn_cal_de: DisplayNames = DisplayNames.new(de, DisplayNamesOptions { kind: .Calendar, style: .Long })
+        assert(dn_cal_en.of("gregory")? == .Some("Gregorian Calendar"))
+        let bad_greg = try dn_cal_en.of("gregorian")
+        assert(bad_greg.is_err())
+        assert(dn_cal_en.of("hebrew")? == .Some("Hebrew Calendar"))
+        assert(dn_cal_en.of("islamic-umalqura")? == .Some("Hijri Calendar (Umm al-Qura)"))
+        assert(dn_cal_de.of("gregory")? == .Some("Gregorianischer Kalender"))
+
+        // 7. DateTimeField (Long, Short, Narrow)
+        let dn_dtf_l: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .DateTimeField, style: .Long })
+        let dn_dtf_s: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .DateTimeField, style: .Short })
+        let dn_dtf_n: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .DateTimeField, style: .Narrow })
+        assert(dn_dtf_l.of("month")? == .Some("month"))
+        assert(dn_dtf_s.of("month")? == .Some("mo."))
+        assert(dn_dtf_n.of("month")? == .Some("mo"))
+        assert(dn_dtf_l.of("timeZoneName")? == .Some("time zone"))
+        assert(dn_dtf_s.of("year")? == .Some("yr."))
+        assert(dn_dtf_n.of("year")? == .Some("yr"))
+    }
+}
+
+test "lseg_display_names_fallback_and_resolved" {
+    provide { bintl.BIntlCore } {
+        let en: bintl.Locale = lseg_loc("en")
+        let dn_code: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .Currency, style: .Long, fallback: .Code })
+        let dn_none: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .Currency, style: .Long, fallback: .None })
+        assert(dn_code.of("XZZ")? == .Some("XZZ"))
+        assert(dn_none.of("XZZ")?.is_none())
+
+        let res_cur: ResolvedDisplayNamesOptions = dn_code.resolved_options()
+        assert(res_cur.locale == "en" && res_cur.kind == .Currency && res_cur.style == .Long && res_cur.fallback == .Code && res_cur.language_display.is_none())
+
+        let dn_lang: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .Language, style: .Short, language_display: .Standard })
+        let res_lang: ResolvedDisplayNamesOptions = dn_lang.resolved_options()
+        assert(res_lang.language_display == .Some(.Standard))
+
+        let bad_cur = try dn_code.of("US")
+        assert(bad_cur.is_err())
+        let dn_dtf: DisplayNames = DisplayNames.new(en, DisplayNamesOptions { kind: .DateTimeField })
+        let bad_dtf = try dn_dtf.of("notAField")
+        assert(bad_dtf.is_err())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// REQ-19: Collator (NFD, 10 folds, 14 tailorings, Turkish I/İ) & PluralRules
+// ---------------------------------------------------------------------------
+
+test "lseg_collator_plural_nfd_and_folds" {
+    let de: Collator = Collator.new(lseg_loc("de"))
+    let words1: Vec<str> = ["z", "ä", "a", "b"]
+    de.sort(mut words1)
+    assert(words1 == ["a", "ä", "b", "z"])
+
+    let words2: Vec<str> = ["Äpfel", "Zebra", "Apfel", "apfel"]
+    de.sort(mut words2)
+    assert(words2 == ["apfel", "Apfel", "Äpfel", "Zebra"])
+
+    // NFD canonical equivalence
+    assert(de.compare("café", "cafe\u{0301}") == .Equal)
+    assert(de.compare("ä", "a\u{0308}") == .Equal)
+
+    // French left-to-right accents
+    let fr: Collator = Collator.new(lseg_loc("fr"))
+    let fr_words: Vec<str> = ["côte", "cote", "coté", "côté"]
+    fr.sort(mut fr_words)
+    assert(fr_words == ["cote", "coté", "côte", "côté"])
+
+    // 10 UCA folds
+    let en: Collator = Collator.new(lseg_loc("en"))
+    let en_base: Collator = Collator.new(lseg_loc("en"), CollatorOptions { sensitivity: .Some(.Base) })
+    let strasse: Vec<str> = ["Straße", "Strasse", "Strasze"]
+    de.sort(mut strasse)
+    assert(strasse == ["Strasse", "Straße", "Strasze"])
+    assert(en_base.compare("ø", "o") == .Equal)
+    assert(en_base.compare("đ", "d") == .Equal)
+    assert(en_base.compare("ð", "d") == .Equal)
+    assert(en_base.compare("ł", "l") == .Equal)
+    assert(en_base.compare("ħ", "h") == .Equal)
+    assert(en_base.compare("ŧ", "t") == .Equal)
+    assert(en_base.compare("ı", "i") == .Equal)
+    assert(en_base.compare("ß", "ss") == .Equal)
+    assert(en_base.compare("æ", "ae") == .Equal)
+    assert(en_base.compare("œ", "oe") == .Equal)
+    assert(en_base.compare("þ", "th") == .Equal)
+    assert(en.compare("o", "ø") == .Less)
+}
+
+test "lseg_collator_plural_14_tailorings_and_turkish" {
+    // 1. sv / 2. fi
+    let sv: Collator = Collator.new(lseg_loc("sv"))
+    let sv_w: Vec<str> = ["ö", "z", "å", "ä", "a"]
+    sv.sort(mut sv_w)
+    assert(sv_w == ["a", "z", "å", "ä", "ö"])
+    assert(sv.compare("ä", "æ") == .Less)
+    assert(sv.compare("ö", "ø") == .Less)
+    // Decomposed a + U+0308 still sorts after z in Swedish!
+    assert(sv.compare("z", "a\u{0308}") == .Less)
+    let fi: Collator = Collator.new(lseg_loc("fi"))
+    assert(fi.compare("ä", "æ") == .Less)
+
+    // 3. da / nb / nn / no
+    let da: Collator = Collator.new(lseg_loc("da"))
+    let da_w: Vec<str> = ["ø", "z", "å", "æ"]
+    da.sort(mut da_w)
+    assert(da_w == ["z", "æ", "ø", "å"])
+    assert(da.compare("æ", "ä") == .Less)
+
+    // 4. es
+    let es: Collator = Collator.new(lseg_loc("es"))
+    let es_w: Vec<str> = ["ñu", "nz", "o"]
+    es.sort(mut es_w)
+    assert(es_w == ["nz", "ñu", "o"])
+
+    // 5. tr / az (Turkish I/İ casing + ı < i)
+    let tr: Collator = Collator.new(lseg_loc("tr"))
+    let tr_base: Collator = Collator.new(lseg_loc("tr"), CollatorOptions { sensitivity: .Some(.Base) })
+    let tr_w: Vec<str> = ["i", "ı", "h", "j"]
+    tr.sort(mut tr_w)
+    assert(tr_w == ["h", "ı", "i", "j"])
+    let tr_c: Vec<str> = ["Ç", "d", "c"]
+    tr.sort(mut tr_c)
+    assert(tr_c == ["c", "Ç", "d"])
+    assert(tr_base.compare("I", "ı") == .Equal)
+    assert(tr_base.compare("İ", "i") == .Equal)
+    assert(tr_base.compare("I\u{0307}", "i") == .Equal)
+    assert(tr_base.compare("I", "i") == .Less)
+
+    // 6. pl
+    let pl: Collator = Collator.new(lseg_loc("pl"))
+    assert(pl.compare("l", "ł") == .Less && pl.compare("ł", "m") == .Less)
+    assert(pl.compare("ź", "ż") == .Less)
+
+    // 7. cs / sk
+    let cs: Collator = Collator.new(lseg_loc("cs"))
+    assert(cs.compare("c", "č") == .Less && cs.compare("č", "d") == .Less)
+    assert(cs.compare("r", "ř") == .Less && cs.compare("ř", "s") == .Less)
+
+    // 8. et
+    let et: Collator = Collator.new(lseg_loc("et"))
+    let et_w: Vec<str> = ["ü", "x", "ö", "ä", "õ", "w"]
+    et.sort(mut et_w)
+    assert(et_w == ["w", "õ", "ä", "ö", "ü", "x"])
+
+    // 9. hu
+    let hu: Collator = Collator.new(lseg_loc("hu"))
+    assert(hu.compare("o", "ö") == .Less && hu.compare("ö", "ő") == .Less && hu.compare("ő", "p") == .Less)
+
+    // 10. ro
+    let ro: Collator = Collator.new(lseg_loc("ro"))
+    assert(ro.compare("a", "ă") == .Less && ro.compare("ă", "â") == .Less && ro.compare("â", "b") == .Less)
+
+    // 11. is
+    let is_c: Collator = Collator.new(lseg_loc("is"))
+    assert(is_c.compare("d", "ð") == .Less && is_c.compare("z", "þ") == .Less && is_c.compare("þ", "æ") == .Less)
+
+    // 12. lt & 13. lv
+    let lt: Collator = Collator.new(lseg_loc("lt"))
+    assert(lt.compare("c", "č") == .Less && lt.compare("č", "d") == .Less)
+    let lv: Collator = Collator.new(lseg_loc("lv"))
+    assert(lv.compare("g", "ģ") == .Less && lv.compare("ģ", "h") == .Less)
+
+    // 14. hr / bs / sl
+    let hr: Collator = Collator.new(lseg_loc("hr"))
+    let hr_w: Vec<str> = ["ć", "d", "č", "c", "đ"]
+    hr.sort(mut hr_w)
+    assert(hr_w == ["c", "č", "ć", "d", "đ"])
+}
+
+test "lseg_collator_plural_options_and_resolved" {
+    // Sensitivity levels
+    let base: Collator = Collator.new(lseg_loc("de"), CollatorOptions { sensitivity: .Some(.Base) })
+    let acc: Collator = Collator.new(lseg_loc("de"), CollatorOptions { sensitivity: .Some(.Accent) })
+    let cas: Collator = Collator.new(lseg_loc("de"), CollatorOptions { sensitivity: .Some(.Case) })
+    assert(base.compare("a", "á") == .Equal && base.compare("a", "A") == .Equal)
+    assert(acc.compare("a", "á") == .Less && acc.compare("a", "A") == .Equal)
+    assert(cas.compare("a", "á") == .Equal && cas.compare("a", "A") == .Less)
+
+    // -u-kn and -u-kf-upper via BCP 47 tag
+    let tagged: Collator = Collator.new(lseg_loc("de-u-kf-upper-kn"))
+    let res: ResolvedCollatorOptions = tagged.resolved_options()
+    assert(res.numeric && res.case_first == .Upper && res.usage == .Sort && res.collation == "default")
+    let files: Vec<str> = ["Datei 10", "Datei 2", "Datei 1", "Datei 02"]
+    tagged.sort(mut files)
+    assert(files == ["Datei 1", "Datei 2", "Datei 02", "Datei 10"])
+    assert(tagged.compare("A", "a") == .Less)
+
+    // ignore_punctuation & usage: Search
+    let ign: Collator = Collator.new(lseg_loc("en"), CollatorOptions { ignore_punctuation: true, usage: .Search })
+    assert(ign.compare("a-b", "ab") == .Equal)
+    assert(ign.resolved_options().usage == .Search && ign.resolved_options().collation == "default")
+}
+
+test "lseg_collator_plural_rules" {
+    // Cardinal & ordinal + select_range
+    let pr_en: PluralRules = PluralRules.new(lseg_loc("en"))?
+    assert(pr_en.select(1.0) == .One)
+    assert(pr_en.select(2.0) == .Other)
+    assert(pr_en.select(std.f64.NAN) == .Other)
+    assert(pr_en.select_range(1.0, 2.0)? == .Other)
+    let nan_range = try pr_en.select_range(std.f64.NAN, 2.0)
+    assert(nan_range.is_err())
+
+    let pr_en_ord: PluralRules = PluralRules.new(lseg_loc("en"), PluralRulesOptions { kind: .Ordinal })?
+    assert(pr_en_ord.select(1.0) == .One)
+    assert(pr_en_ord.select(2.0) == .Two)
+    assert(pr_en_ord.select(3.0) == .Few)
+    assert(pr_en_ord.select(11.0) == .Other)
+
+    // CLDR 49 pluralRanges
+    let pr_fr: PluralRules = PluralRules.new(lseg_loc("fr"))?
+    assert(pr_fr.select_range(0.0, 1.0)? == .One)
+    let pr_sl: PluralRules = PluralRules.new(lseg_loc("sl"))?
+    assert(pr_sl.select_range(1.0, 2.0)? == .Two)
+    assert(pr_sl.select_range(1.0, 3.0)? == .Few)
+    let pr_ro: PluralRules = PluralRules.new(lseg_loc("ro"))?
+    assert(pr_ro.select_range(1.0, 2.0)? == .Few)
+
+    // minimumFractionDigits & trailingZeroDisplay: stripIfInteger
+    let pr_frac: PluralRules = PluralRules.new(lseg_loc("en"), PluralRulesOptions {
+        minimum_fraction_digits: .Some(1u8)
+        maximum_fraction_digits: .Some(1u8)
+    })?
+    assert(pr_frac.select(1.0) == .Other) // "1.0" has v=1 -> Other in English
+
+    let pr_strip: PluralRules = PluralRules.new(lseg_loc("en"), PluralRulesOptions {
+        minimum_fraction_digits: .Some(1u8)
+        maximum_fraction_digits: .Some(1u8)
+        trailing_zero_display: .StripIfInteger
+    })?
+    assert(pr_strip.select(1.0) == .One) // stripped to "1" -> v=0 -> One in English
+
+    // roundingMode & significant digits & resolved_options
+    let pr_floor: PluralRules = PluralRules.new(lseg_loc("en"), PluralRulesOptions {
+        maximum_fraction_digits: .Some(0u8)
+        rounding_mode: .Floor
+    })?
+    assert(pr_floor.select(1.9) == .One) // floor(1.9) = 1 -> One
+
+    let pr_ceil: PluralRules = PluralRules.new(lseg_loc("en"), PluralRulesOptions {
+        maximum_fraction_digits: .Some(0u8)
+        rounding_mode: .Ceil
+    })?
+    assert(pr_ceil.select(1.1) == .Other) // ceil(1.1) = 2 -> Other
+
+    let pr_sig: PluralRules = PluralRules.new(lseg_loc("en"), PluralRulesOptions {
+        minimum_significant_digits: .Some(2u8)
+        maximum_significant_digits: .Some(4u8)
+        rounding_mode: .HalfEven
+    })?
+    let res: ResolvedPluralRulesOptions = pr_sig.resolved_options()
+    assert(res.locale == "en" && res.kind == .Cardinal)
+    assert(res.minimum_significant_digits == .Some(2u8) && res.maximum_significant_digits == .Some(4u8))
+    assert(res.minimum_fraction_digits.is_none() && res.rounding_mode == .HalfEven)
+    assert(res.plural_categories == [.One, .Other])
+}
+
+// ---------------------------------------------------------------------------
+// REQ-20: Pure-Blood UAX #29 Segmenter (Grapheme, Word, Sentence, containing)
+// ---------------------------------------------------------------------------
+
+test "lseg_segmenter_grapheme" {
+    assert(SEG_DATA_BYTES > 20000u64 && SEG_DATA_BYTES <= 38000u64)
+
+    let seg: Segmenter = Segmenter.new(lseg_loc("en-US"), .Grapheme)
+    assert(seg.resolved_options().granularity == .Grapheme)
+
+    // ZWJ family emoji = 1 grapheme, regional flag pairs = 2 graphemes, combining acute = 1 grapheme, CRLF = 1 grapheme
+    let sample: str = "👨‍👩‍👧‍👦🇭🇷🇺🇸e\u{0301}\r\n"
+    let gs: Vec<Segment> = seg.segment(sample)
+    assert(gs.len() == 5u64)
+    assert(gs[0u64].segment == "👨‍👩‍👧‍👦" && gs[0u64].index == 0u64 && gs[0u64].is_word_like.is_none())
+    assert(gs[1u64].segment == "🇭🇷")
+    assert(gs[2u64].segment == "🇺🇸")
+    assert(gs[3u64].segment == "e\u{0301}")
+    assert(gs[4u64].segment == "\r\n")
+
+    // Indic Devanagari conjunct क्ष (क + ् + ष) -> 1 grapheme
+    let indic: Vec<Segment> = seg.segment("\u{0915}\u{094d}\u{0937}")
+    assert(indic.len() == 1u64)
+
+    // containing() at mid-codepoint & mid-ZWJ byte indices
+    let hit0: Option<Segment> = seg.containing(sample, 0u64)
+    let hit_mid: Option<Segment> = seg.containing(sample, 10u64)
+    assert(hit0 == hit_mid)
+    assert(seg.containing(sample, sample.len()).is_none())
+}
+
+test "lseg_segmenter_word_uax29" {
+    lseg_assert_words("Hello, world! Don't stop at 3.14.", [
+        ("Hello", true),
+        (",", false),
+        (" ", false),
+        ("world", true),
+        ("!", false),
+        (" ", false),
+        ("Don't", true),
+        (" ", false),
+        ("stop", true),
+        (" ", false),
+        ("at", true),
+        (" ", false),
+        ("3.14", true),
+        (".", false),
+    ])
+
+    // Emoji ZWJ family, regional flags, accented Latin, comma-separated decimal
+    lseg_assert_words("👨‍👩‍👧‍👦 🇭🇷🇺🇸 café 1,234.56", [
+        ("👨‍👩‍👧‍👦", false),
+        (" ", false),
+        ("🇭🇷", false),
+        ("🇺🇸", false),
+        (" ", false),
+        ("café", true),
+        (" ", false),
+        ("1,234.56", true),
+    ])
+
+    // Pure UAX #29 CJK ideographs (word-like, zero dictionary) + Katakana + underscore + hyphen
+    lseg_assert_words("日本語テスト hello_world foo-bar", [
+        ("日", true),
+        ("本", true),
+        ("語", true),
+        ("テスト", true),
+        (" ", false),
+        ("hello_world", true),
+        (" ", false),
+        ("foo", true),
+        ("-", false),
+        ("bar", true),
+    ])
+
+    // Hebrew WB7a/b/c + combining mark + CRLF
+    lseg_assert_words("שלום א\"א a\u{0301}b\r\n", [
+        ("שלום", true),
+        (" ", false),
+        ("א\"א", true),
+        (" ", false),
+        ("a\u{0301}b", true),
+        ("\r\n", false),
+    ])
+
+    // containing() mid-word & mid-UTF8-char
+    let seg: Segmenter = Segmenter.new(lseg_loc("en"), .Word)
+    let .Some(w) = seg.containing("café world", 4u64) else {
+        assert(false)
+        return
+    }
+    assert(w.segment == "café" && w.index == 0u64 && w.is_word_like == .Some(true))
+}
+
+test "lseg_segmenter_sentence_uax29" {
+    lseg_assert_sentences(
+        "Hello world. How are you? Fine! \"Wait.\" Next.",
+        ["Hello world. ", "How are you? ", "Fine! ", "\"Wait.\" ", "Next."],
+    )
+    lseg_assert_sentences(
+        "Dr. Smith went to U.S.A. at 3.14 p.m. He left.",
+        ["Dr. ", "Smith went to U.S.A. at 3.14 p.m. ", "He left."],
+    )
+    lseg_assert_sentences(
+        "Line 1\r\nLine 2\nLine 3",
+        ["Line 1\r\n", "Line 2\n", "Line 3"],
+    )
+
+    let seg: Segmenter = Segmenter.with_options(lseg_loc("en"), SegmenterOptions { granularity: .Sentence })
+    assert(seg.resolved_options().granularity == .Sentence)
+    let .Some(s) = seg.containing("First. Second.", 9u64) else {
+        assert(false)
+        return
+    }
+    assert(s.segment == "Second." && s.index == 7u64)
+}

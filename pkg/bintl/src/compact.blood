@@ -21,7 +21,7 @@ pub struct CompactNumberFormatter {
 }
 
 /// Creates a compact formatter for `locale` (honoring its `-u-nu-` numbering system).
-pub fn CompactNumberFormatter.new(locale: Locale, display: CompactDisplay) -> CompactNumberFormatter fails { IntlError } {
+pub fn CompactNumberFormatter.new(locale: Locale, display: CompactDisplay) -> CompactNumberFormatter needs { LocaleDataProvider } fails { IntlError } {
     let territory: str = locale.territory.clone() ?? ""
     // Compact notation suppresses grouping on 4-digit uncompacted values (e.g. German "1234").
     let num_opts: NumberOptions = NumberOptions {
@@ -63,7 +63,7 @@ priv fn clamp_frac_u8(frac: i32) -> u8 {
 }
 
 /// Formats `number` in compact notation, rounded half away from zero to the shown digits.
-pub fn CompactNumberFormatter.format(fmt: CompactNumberFormatter, number: Number) -> str {
+pub fn CompactNumberFormatter.format(fmt: CompactNumberFormatter, number: Number) -> str needs { LocaleDataProvider } {
     let is_long: bool = fmt.display is .Long
     if number.is_zero() {
         let zero_val: Number = number.clone()
@@ -72,7 +72,7 @@ pub fn CompactNumberFormatter.format(fmt: CompactNumberFormatter, number: Number
     }
 
     let mag: i32 = number.magnitude()
-    let init_rule: CompactRule = compact_rule(fmt.lang, fmt.territory, is_long, clamp_mag_u8(mag), 5u8)
+    let init_rule: CompactRule = LocaleDataProvider.compact_rule(fmt.lang, fmt.territory, is_long, clamp_mag_u8(mag), 5u8)
     let exp: i32 = init_rule.divisor_exp.to_i32()
     let pos: i32 = if mag - exp >= 1i32 { exp } else { mag - 1i32 }
 
@@ -83,7 +83,7 @@ pub fn CompactNumberFormatter.format(fmt: CompactNumberFormatter, number: Number
     // Re-evaluate compact magnitude in case rounding carried into the next tier (e.g. 999950 -> 1M).
     let eff_mag: i32 = scaled.magnitude() + exp
     let eff_mag_u8: u8 = clamp_mag_u8(eff_mag)
-    let rule2: CompactRule = compact_rule(fmt.lang, fmt.territory, is_long, eff_mag_u8, 5u8)
+    let rule2: CompactRule = LocaleDataProvider.compact_rule(fmt.lang, fmt.territory, is_long, eff_mag_u8, 5u8)
     if rule2.divisor_exp != init_rule.divisor_exp {
         let new_exp: i32 = rule2.divisor_exp.to_i32()
         scaled.multiply_pow10(exp - new_exp)
@@ -92,7 +92,7 @@ pub fn CompactNumberFormatter.format(fmt: CompactNumberFormatter, number: Number
     }
 
     let pcat: u8 = fmt.plural_rules.category(scaled).to_code()
-    let final_rule: CompactRule = compact_rule(fmt.lang, fmt.territory, is_long, eff_mag_u8, pcat)
+    let final_rule: CompactRule = LocaleDataProvider.compact_rule(fmt.lang, fmt.territory, is_long, eff_mag_u8, pcat)
     let formatted_num: str = fmt.num_fmt.format(scaled)
     final_rule.pattern.replace("{n}", formatted_num)
 }

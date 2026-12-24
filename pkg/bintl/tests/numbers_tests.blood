@@ -1,116 +1,128 @@
 namespace bintl
 
-priv fn fmt_num(tag: str, options: NumberOptions, value: Number) -> str fails { IntlError } {
+priv fn fmt_num(tag: str, options: NumberOptions, value: Number) -> str needs { LocaleDataProvider } fails { IntlError } {
     let loc: Locale = parse_locale(tag)?
     let formatter: NumberFormatter = NumberFormatter.new(loc, options)?
     formatter.format(value)
 }
 
 test "decimals use the locales separators" {
-    assert fmt_num("en-US", NumberOptions.default(), Number.from_f64(1234567.891)?)? == "1,234,567.891"
-    assert fmt_num("de-DE", NumberOptions.default(), Number.from_f64(1234567.891)?)? == "1.234.567,891"
-    assert fmt_num("fr-FR", NumberOptions.default(), Number.from_f64(1234.5)?)? == "1\u{202f}234,5"
-    assert fmt_num("en-IN", NumberOptions.default(), Number.from_i64(1234567i64))? == "12,34,567"
-    assert fmt_num("ar-EG", NumberOptions.default(), Number.from_i64(12i64))? == "١٢"
-    assert fmt_num("ar-EG-u-nu-latn", NumberOptions.default(), Number.from_i64(12i64))? == "12"
+    provide { BIntlCore } {
+        assert fmt_num("en-US", NumberOptions.default(), Number.from_f64(1234567.891)?)? == "1,234,567.891"
+        assert fmt_num("de-DE", NumberOptions.default(), Number.from_f64(1234567.891)?)? == "1.234.567,891"
+        assert fmt_num("fr-FR", NumberOptions.default(), Number.from_f64(1234.5)?)? == "1\u{202f}234,5"
+        assert fmt_num("en-IN", NumberOptions.default(), Number.from_i64(1234567i64))? == "12,34,567"
+        assert fmt_num("ar-EG", NumberOptions.default(), Number.from_i64(12i64))? == "١٢"
+        assert fmt_num("ar-EG-u-nu-latn", NumberOptions.default(), Number.from_i64(12i64))? == "12"
+    }
 }
 
 test "fraction digits round half away from zero and pad" {
-    let two: NumberOptions = NumberOptions.default().with_fraction_digits(2u8)
-    assert fmt_num("en", two, Number.from_f64(2.005)?)? == "2.01"
-    assert fmt_num("en", two, Number.from_f64(2.5)?)? == "2.50"
-    assert fmt_num("en", two, Number.from_f64(-1.005)?)? == "-1.01"
-    // Three fraction digits at most by default.
-    assert fmt_num("en", NumberOptions.default(), Number.from_f64(1.23456)?)? == "1.235"
-    let whole: NumberOptions = NumberOptions {
-        style: .Decimal
-        minimum_integer_digits: 1u8
-        minimum_fraction_digits: .None
-        maximum_fraction_digits: .Some(0u8)
-        grouping: .Auto
-        sign_display: .Auto
+    provide { BIntlCore } {
+        let two: NumberOptions = NumberOptions.default().with_fraction_digits(2u8)
+        assert fmt_num("en", two, Number.from_f64(2.005)?)? == "2.01"
+        assert fmt_num("en", two, Number.from_f64(2.5)?)? == "2.50"
+        assert fmt_num("en", two, Number.from_f64(-1.005)?)? == "-1.01"
+        // Three fraction digits at most by default.
+        assert fmt_num("en", NumberOptions.default(), Number.from_f64(1.23456)?)? == "1.235"
+        let whole: NumberOptions = NumberOptions {
+            style: .Decimal
+            minimum_integer_digits: 1u8
+            minimum_fraction_digits: .None
+            maximum_fraction_digits: .Some(0u8)
+            grouping: .Auto
+            sign_display: .Auto
+        }
+        assert fmt_num("en", whole, Number.from_f64(2.5)?)? == "3"
+        let integer_digits: NumberOptions = NumberOptions {
+            style: .Decimal
+            minimum_integer_digits: 3u8
+            minimum_fraction_digits: .None
+            maximum_fraction_digits: .None
+            grouping: .Auto
+            sign_display: .Auto
+        }
+        assert fmt_num("en", integer_digits, Number.from_i64(7i64))? == "007"
     }
-    assert fmt_num("en", whole, Number.from_f64(2.5)?)? == "3"
-    let integer_digits: NumberOptions = NumberOptions {
-        style: .Decimal
-        minimum_integer_digits: 3u8
-        minimum_fraction_digits: .None
-        maximum_fraction_digits: .None
-        grouping: .Auto
-        sign_display: .Auto
-    }
-    assert fmt_num("en", integer_digits, Number.from_i64(7i64))? == "007"
 }
 
 test "grouping and sign" {
-    let never: NumberOptions = NumberOptions {
-        style: .Decimal
-        minimum_integer_digits: 1u8
-        minimum_fraction_digits: .None
-        maximum_fraction_digits: .None
-        grouping: .Never
-        sign_display: .Auto
+    provide { BIntlCore } {
+        let never: NumberOptions = NumberOptions {
+            style: .Decimal
+            minimum_integer_digits: 1u8
+            minimum_fraction_digits: .None
+            maximum_fraction_digits: .None
+            grouping: .Never
+            sign_display: .Auto
+        }
+        assert fmt_num("en", never, Number.from_i64(1234567i64))? == "1234567"
+        let min2: NumberOptions = NumberOptions {
+            style: .Decimal
+            minimum_integer_digits: 1u8
+            minimum_fraction_digits: .None
+            maximum_fraction_digits: .None
+            grouping: .Min2
+            sign_display: .Auto
+        }
+        assert fmt_num("en", min2, Number.from_i64(1234i64))? == "1234"
+        assert fmt_num("en", min2, Number.from_i64(12345i64))? == "12,345"
+        let always: NumberOptions = NumberOptions {
+            style: .Decimal
+            minimum_integer_digits: 1u8
+            minimum_fraction_digits: .None
+            maximum_fraction_digits: .None
+            grouping: .Auto
+            sign_display: .Always
+        }
+        assert fmt_num("en", always, Number.from_i64(5i64))? == "+5"
+        let except_zero: NumberOptions = NumberOptions {
+            style: .Decimal
+            minimum_integer_digits: 1u8
+            minimum_fraction_digits: .None
+            maximum_fraction_digits: .None
+            grouping: .Auto
+            sign_display: .ExceptZero
+        }
+        assert fmt_num("en", except_zero, Number.from_i64(0i64))? == "0"
     }
-    assert fmt_num("en", never, Number.from_i64(1234567i64))? == "1234567"
-    let min2: NumberOptions = NumberOptions {
-        style: .Decimal
-        minimum_integer_digits: 1u8
-        minimum_fraction_digits: .None
-        maximum_fraction_digits: .None
-        grouping: .Min2
-        sign_display: .Auto
-    }
-    assert fmt_num("en", min2, Number.from_i64(1234i64))? == "1234"
-    assert fmt_num("en", min2, Number.from_i64(12345i64))? == "12,345"
-    let always: NumberOptions = NumberOptions {
-        style: .Decimal
-        minimum_integer_digits: 1u8
-        minimum_fraction_digits: .None
-        maximum_fraction_digits: .None
-        grouping: .Auto
-        sign_display: .Always
-    }
-    assert fmt_num("en", always, Number.from_i64(5i64))? == "+5"
-    let except_zero: NumberOptions = NumberOptions {
-        style: .Decimal
-        minimum_integer_digits: 1u8
-        minimum_fraction_digits: .None
-        maximum_fraction_digits: .None
-        grouping: .Auto
-        sign_display: .ExceptZero
-    }
-    assert fmt_num("en", except_zero, Number.from_i64(0i64))? == "0"
 }
 
 test "percentages scale by a hundred" {
-    assert fmt_num("en", NumberOptions.percent(), Number.from_f64(0.25)?)? == "25%"
-    assert fmt_num("de", NumberOptions.percent(), Number.from_f64(0.25)?)? == "25\u{a0}%"
-    assert fmt_num("en", NumberOptions.percent(), Number.from_f64(0.1234)?)? == "12%"
-    assert fmt_num("en", NumberOptions.percent().with_fraction_digits(1u8), Number.from_f64(0.1234)?)? == "12.3%"
+    provide { BIntlCore } {
+        assert fmt_num("en", NumberOptions.percent(), Number.from_f64(0.25)?)? == "25%"
+        assert fmt_num("de", NumberOptions.percent(), Number.from_f64(0.25)?)? == "25\u{a0}%"
+        assert fmt_num("en", NumberOptions.percent(), Number.from_f64(0.1234)?)? == "12%"
+        assert fmt_num("en", NumberOptions.percent().with_fraction_digits(1u8), Number.from_f64(0.1234)?)? == "12.3%"
+    }
 }
 
 test "currencies show their symbol and digits" {
-    assert fmt_num("en-US", NumberOptions.currency("USD"), Number.from_f64(1234.5)?)? == "$$1,234.50"
-    assert fmt_num("de-DE", NumberOptions.currency("EUR"), Number.from_f64(1234.5)?)? == "1.234,50\u{a0}€"
-    assert fmt_num("ja-JP", NumberOptions.currency("JPY"), Number.from_f64(1234.5)?)? == "￥1,235"
-    let bad: Result<NumberFormatter, IntlError> = try NumberFormatter.new(
-        parse_locale("en")?,
-        NumberOptions.currency("EURO"),
-    )
-    assert bad is .Err(.InvalidCurrency(_))
+    provide { BIntlCore } {
+        assert fmt_num("en-US", NumberOptions.currency("USD"), Number.from_f64(1234.5)?)? == "$$1,234.50"
+        assert fmt_num("de-DE", NumberOptions.currency("EUR"), Number.from_f64(1234.5)?)? == "1.234,50\u{a0}€"
+        assert fmt_num("ja-JP", NumberOptions.currency("JPY"), Number.from_f64(1234.5)?)? == "￥1,235"
+        let bad: Result<NumberFormatter, IntlError> = try NumberFormatter.new(
+            parse_locale("en")?,
+            NumberOptions.currency("EURO"),
+        )
+        assert bad is .Err(.InvalidCurrency(_))
+    }
 }
 
 test "resolve gives the value that is shown" {
-    let formatter: NumberFormatter = NumberFormatter.new(
-        parse_locale("en")?,
-        NumberOptions.default().with_fraction_digits(1u8),
-    )?
-    assert formatter.resolve(Number.from_i64(1i64)).to_str() == "1.0"
-    let percent: NumberFormatter = NumberFormatter.new(
-        parse_locale("en")?,
-        NumberOptions.percent(),
-    )?
-    assert percent.resolve(Number.from_f64(0.01)?).to_str() == "1"
+    provide { BIntlCore } {
+        let formatter: NumberFormatter = NumberFormatter.new(
+            parse_locale("en")?,
+            NumberOptions.default().with_fraction_digits(1u8),
+        )?
+        assert formatter.resolve(Number.from_i64(1i64)).to_str() == "1.0"
+        let percent: NumberFormatter = NumberFormatter.new(
+            parse_locale("en")?,
+            NumberOptions.percent(),
+        )?
+        assert percent.resolve(Number.from_f64(0.01)?).to_str() == "1"
+    }
 }
 
 test "numbers keep their digits" {
@@ -133,24 +145,28 @@ test "numbers keep their digits" {
 }
 
 test "bad options are errors" {
-    let options: NumberOptions = NumberOptions {
-        style: .Decimal
-        minimum_integer_digits: 1u8
-        minimum_fraction_digits: .Some(3u8)
-        maximum_fraction_digits: .Some(1u8)
-        grouping: .Auto
-        sign_display: .Auto
+    provide { BIntlCore } {
+        let options: NumberOptions = NumberOptions {
+            style: .Decimal
+            minimum_integer_digits: 1u8
+            minimum_fraction_digits: .Some(3u8)
+            maximum_fraction_digits: .Some(1u8)
+            grouping: .Auto
+            sign_display: .Auto
+        }
+        let bad: Result<NumberFormatter, IntlError> = try NumberFormatter.new(parse_locale("en")?, options)
+        assert bad is .Err(.InvalidOptions(_))
     }
-    let bad: Result<NumberFormatter, IntlError> = try NumberFormatter.new(parse_locale("en")?, options)
-    assert bad is .Err(.InvalidOptions(_))
 }
 
 test "number formatter doctest" {
-    let de: Locale = parse_locale("de-DE")?
-    let numbers: NumberFormatter = NumberFormatter.new(de, NumberOptions.default())?
-    assert numbers.format(Number.from_f64(1234.5)?) == "1.234,5"
-    let percent: NumberFormatter = NumberFormatter.new(de, NumberOptions.percent())?
-    assert percent.format(Number.from_f64(0.25)?) == "25\u{a0}%"
-    let eur: NumberFormatter = NumberFormatter.new(de, NumberOptions.currency("EUR"))?
-    assert eur.format(Number.from_f64(1234.5)?) == "1.234,50\u{a0}€"
+    provide { BIntlCore } {
+        let de: Locale = parse_locale("de-DE")?
+        let numbers: NumberFormatter = NumberFormatter.new(de, NumberOptions.default())?
+        assert numbers.format(Number.from_f64(1234.5)?) == "1.234,5"
+        let percent: NumberFormatter = NumberFormatter.new(de, NumberOptions.percent())?
+        assert percent.format(Number.from_f64(0.25)?) == "25\u{a0}%"
+        let eur: NumberFormatter = NumberFormatter.new(de, NumberOptions.currency("EUR"))?
+        assert eur.format(Number.from_f64(1234.5)?) == "1.234,50\u{a0}€"
+    }
 }
