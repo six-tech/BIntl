@@ -1,0 +1,1581 @@
+namespace bintl_ecma402
+
+/// Arbitrary-precision finite decimal: `(-1)^negative * 0.d0 d1 ... * 10^point`.
+/// Normalized invariant: `digits` contains ASCII `'0'..'9'` with no leading or trailing `'0'`;
+/// zero has empty `digits` and `point == 0` (while preserving `negative` for `-0`).
+@derive(Eq)
+pub struct Decimal {
+    pub negative: bool
+    pub digits: Vec<u8>
+    pub point: i32
+}
+
+/// A number value accepted by ECMA-402 `NumberFormat` (`NaN`, `±Infinity`, or arbitrary-precision `Decimal`).
+@derive(Eq)
+pub enum DecimalValue {
+    Nan
+    Infinite { negative: bool }
+    Finite(Decimal)
+}
+
+/// ECMA-402 `NumberFormat` `style` option.
+@derive(Copy, Eq)
+pub enum NumberFormatStyle {
+    Decimal
+    Percent
+    Currency
+    Unit
+}
+
+/// Canonical ECMA-402 string name for `NumberFormatStyle`.
+pub fn NumberFormatStyle.as_str(s: NumberFormatStyle) -> str {
+    match s {
+        .Decimal => "decimal"
+        .Percent => "percent"
+        .Currency => "currency"
+        .Unit => "unit"
+    }
+}
+
+/// Parses an ECMA-402 `NumberFormat` `style` option string.
+pub fn NumberFormatStyle.parse(text: str) -> NumberFormatStyle fails { bintl.IntlError } {
+    match text {
+        "decimal" => .Decimal
+        "percent" => .Percent
+        "currency" => .Currency
+        "unit" => .Unit
+        _ => fail .InvalidOptions("`$text` is not a valid NumberFormat style")
+    }
+}
+
+/// Complete ECMA-402 `Intl.NumberFormat` options.
+@derive(Eq)
+pub struct EcmaNumberOptions {
+    pub style: NumberFormatStyle = .Decimal
+    pub currency: Option<str> = .None
+    pub currency_display: CurrencyDisplay = .Symbol
+    pub currency_sign: CurrencySign = .Standard
+    pub unit: Option<str> = .None
+    pub unit_display: bintl.UnitDisplay = .Short
+    pub notation: Notation = .Standard
+    pub compact_display: bintl.CompactDisplay = .Short
+    pub sign_display: bintl.SignDisplay = .Auto
+    pub use_grouping: Option<GroupingMode> = .None
+    pub minimum_integer_digits: u8 = 1u8
+    pub minimum_fraction_digits: Option<u8> = .None
+    pub maximum_fraction_digits: Option<u8> = .None
+    pub minimum_significant_digits: Option<u8> = .None
+    pub maximum_significant_digits: Option<u8> = .None
+    pub rounding_mode: RoundingMode = .HalfExpand
+    pub rounding_increment: u16 = 1u16
+    pub rounding_priority: RoundingPriority = .Auto
+    pub trailing_zero_display: TrailingZeroDisplay = .Auto
+    pub numbering_system: Option<str> = .None
+}
+
+/// Default `EcmaNumberOptions` (`decimal`, `standard`, `halfExpand`).
+pub fn EcmaNumberOptions.default() -> EcmaNumberOptions {
+    EcmaNumberOptions {}
+}
+
+/// Resolved options returned by `EcmaNumberFormat.resolved_options`.
+@derive(Eq)
+pub struct ResolvedNumberFormatOptions {
+    pub locale: str
+    pub numbering_system: str
+    pub style: NumberFormatStyle
+    pub currency: Option<str>
+    pub currency_display: Option<CurrencyDisplay>
+    pub currency_sign: Option<CurrencySign>
+    pub unit: Option<str>
+    pub unit_display: Option<bintl.UnitDisplay>
+    pub minimum_integer_digits: u8
+    pub minimum_fraction_digits: Option<u8>
+    pub maximum_fraction_digits: Option<u8>
+    pub minimum_significant_digits: Option<u8>
+    pub maximum_significant_digits: Option<u8>
+    pub use_grouping: GroupingMode
+    pub notation: Notation
+    pub compact_display: Option<bintl.CompactDisplay>
+    pub sign_display: bintl.SignDisplay
+    pub rounding_increment: u16
+    pub rounding_mode: RoundingMode
+    pub rounding_priority: RoundingPriority
+    pub trailing_zero_display: TrailingZeroDisplay
+}
+
+@derive(Copy, Eq)
+priv enum NfRoundingSpec {
+    Fraction { min: u8, max: u8 }
+    Significant { min: u8, max: u8 }
+    Both { min_frac: u8, max_frac: u8, min_sig: u8, max_sig: u8, more: bool }
+}
+
+/// Full ECMA-402 `Intl.NumberFormat` engine.
+pub struct EcmaNumberFormat {
+    priv locale_tag: str
+    priv lang: str
+    priv territory: str
+    priv style: NumberFormatStyle
+    priv currency_code: Option<str>
+    priv currency_display: CurrencyDisplay
+    priv currency_sign: CurrencySign
+    priv currency_symbol_text: str
+    priv unit_id: Option<str>
+    priv unit_display: bintl.UnitDisplay
+    priv notation: Notation
+    priv compact_display: bintl.CompactDisplay
+    priv sign_display: bintl.SignDisplay
+    priv grouping: GroupingMode
+    priv min_integer_digits: u8
+    priv rounding_spec: NfRoundingSpec
+    priv min_frac_opt: Option<u8>
+    priv max_frac_opt: Option<u8>
+    priv min_sig_opt: Option<u8>
+    priv max_sig_opt: Option<u8>
+    priv rounding_mode: RoundingMode
+    priv rounding_increment: u16
+    priv rounding_priority: RoundingPriority
+    priv trailing_zero_display: TrailingZeroDisplay
+    priv symbols: ResolvedNumberSymbols
+    priv plural_rules: bintl.PluralRules
+}
+
+// ---------------------------------------------------------------------------
+// Arbitrary-precision Decimal arithmetic & 9-mode ECMA-402 rounding
+// ---------------------------------------------------------------------------
+
+priv fn nf_normalize_decimal(mut d: Decimal) {
+    let lead: u64 = 0u64
+    let n: u64 = d.digits.len()
+    while lead < n && d.digits[lead] == '0' {
+        lead += 1u64
+    }
+    if lead > 0u64 {
+        let trimmed: Vec<u8> = Vec.with_capacity<u8>(n - lead)
+        for i in lead..n {
+            trimmed.push(d.digits[i])
+        }
+        d.digits = trimmed
+        d.point -= lead.to_i32()
+    }
+    let end: u64 = d.digits.len()
+    while end > 0u64 && d.digits[end - 1u64] == '0' {
+        end -= 1u64
+    }
+    if end < d.digits.len() {
+        d.digits.truncate(end)
+    }
+    if d.digits.is_empty() {
+        d.point = 0i32
+    }
+}
+
+/// Returns true if `d` represents numeric zero (`0` or `-0`).
+pub fn Decimal.is_zero(d: Decimal) -> bool {
+    d.digits.is_empty()
+}
+
+/// Power of ten of the most significant digit (`1234` -> `3`, `0.05` -> `-2`, `0` -> `0`).
+pub fn Decimal.magnitude(d: Decimal) -> i32 {
+    if d.digits.is_empty() { 0i32 } else { d.point - 1i32 }
+}
+
+/// Creates a `Decimal` from `i64`.
+pub fn Decimal.from_i64(value: i64) -> Decimal {
+    if value == std.i64.MIN {
+        let digits: Vec<u8> = b"9223372036854775808"
+        let d: Decimal = Decimal { negative: true, digits: digits, point: 19i32 }
+        nf_normalize_decimal(mut d)
+        return d
+    }
+    let neg: bool = value < 0i64
+    let mag: u64 = if neg { (-value).to_u64() } else { value.to_u64() }
+    let s: str = std.text.show<u64>(mag)
+    let digits: Vec<u8> = std.bytes.of_str(s)
+    let pt: i32 = digits.len().to_i32()
+    let d: Decimal = Decimal { negative: neg, digits: digits, point: pt }
+    nf_normalize_decimal(mut d)
+    d
+}
+
+/// Creates a `Decimal` from `u64`.
+pub fn Decimal.from_u64(value: u64) -> Decimal {
+    let s: str = std.text.show<u64>(value)
+    let digits: Vec<u8> = std.bytes.of_str(s)
+    let pt: i32 = digits.len().to_i32()
+    let d: Decimal = Decimal { negative: false, digits: digits, point: pt }
+    nf_normalize_decimal(mut d)
+    d
+}
+
+/// Creates a `DecimalValue` from `i64`.
+pub fn DecimalValue.from_i64(value: i64) -> DecimalValue {
+    .Finite(Decimal.from_i64(value))
+}
+
+/// Creates a `DecimalValue` from `u64`.
+pub fn DecimalValue.from_u64(value: u64) -> DecimalValue {
+    .Finite(Decimal.from_u64(value))
+}
+
+/// Creates a `DecimalValue` from `f64` using shortest round-trip decimal digits,
+/// preserving `-0.0`, `NaN`, and `±Infinity`.
+pub fn DecimalValue.from_f64(x: f64) -> DecimalValue {
+    if std.f64.is_nan(x) {
+        return .Nan
+    }
+    let neg: bool = (std.f64.to_bits(x) & std.f64.SIGN) != 0u64
+    if std.f64.is_infinite(x) {
+        return .Infinite { negative: neg }
+    }
+    if x == 0.0 {
+        return .Finite(Decimal { negative: neg, digits: [], point: 0i32 })
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    for _ in 0u64..64u64 {
+        buf.push_byte('0')
+    }
+    let at: u64 = 0u64
+    let dst: [u8] = buf.slice_mut(0u64, 64u64)
+    std.json.put_f64(mut dst, mut at, std.f64.abs(x))
+    let raw_view: [u8] = buf.view_of()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(at)
+    out.push_bytes(raw_view[0u64..at])
+    let s: str = out.to_str() catch { std.Malformed { .. } => "0" }
+    let parsed: DecimalValue = DecimalValue.parse(s) ?? .Finite(Decimal { negative: neg, digits: [], point: 0i32 })
+    match parsed {
+        .Finite(d) => {
+            let res: Decimal = d
+            res.negative = neg
+            .Finite(res)
+        }
+        other => other
+    }
+}
+
+/// Parses an exact arbitrary-precision decimal or BigInt string (`"-1234.50"`, `"1e21"`,
+/// `"999999999999999999999999999"`, `"-0"`, `"NaN"`, `"Infinity"`, `"-Infinity"`).
+pub fn DecimalValue.parse(text: str) -> DecimalValue fails { bintl.IntlError } {
+    let s: str = text.trim()
+    if s.is_empty() {
+        fail .InvalidNumber(text.clone())
+    }
+    let idx: u64 = 0u64
+    let neg: bool = false
+    if s.byte(0u64) == '-' {
+        neg = true
+        idx = 1u64
+    } else if s.byte(0u64) == '+' {
+        idx = 1u64
+    }
+    let rest: view str = s[idx..]
+    if rest == "NaN" { return .Nan }
+    if rest == "Infinity" { return .Infinite { negative: neg } }
+
+    let digits: Vec<u8> = Vec.with_capacity<u8>(rest.len())
+    let int_len: i32 = 0i32
+    let frac_len: u64 = 0u64
+    let seen_dot: bool = false
+    let rlen: u64 = rest.len()
+    let i: u64 = 0u64
+    while i < rlen {
+        let b: u8 = rest.byte(i)
+        if b == 'e' || b == 'E' { break }
+        if b == '.' {
+            if seen_dot { fail .InvalidNumber(text.clone()) }
+            seen_dot = true
+            i += 1u64
+            continue
+        }
+        if !std.text.is_ascii_digit(b) {
+            fail .InvalidNumber(text.clone())
+        }
+        digits.push(b)
+        if seen_dot {
+            frac_len += 1u64
+        } else {
+            int_len += 1i32
+        }
+        i += 1u64
+    }
+    if digits.is_empty() {
+        fail .InvalidNumber(text.clone())
+    }
+
+    let exp_val: i64 = 0i64
+    if i < rlen {
+        // Consume 'e' or 'E'.
+        i += 1u64
+        let exp_neg: bool = false
+        if i < rlen && (rest.byte(i) == '+' || rest.byte(i) == '-') {
+            exp_neg = rest.byte(i) == '-'
+            i += 1u64
+        }
+        let exp_digits: u64 = 0u64
+        while i < rlen {
+            let b: u8 = rest.byte(i)
+            if !std.text.is_ascii_digit(b) {
+                fail .InvalidNumber(text.clone())
+            }
+            if exp_val < 1_000_000_000i64 {
+                exp_val = exp_val * 10i64 + (b - '0').to_i64()
+            }
+            exp_digits += 1u64
+            i += 1u64
+        }
+        if exp_digits == 0u64 {
+            fail .InvalidNumber(text.clone())
+        }
+        if exp_neg { exp_val = -exp_val }
+    }
+
+    let total_pt: i64 = int_len.to_i64() + exp_val
+    if total_pt > 1_000_000_000i64 || total_pt < -1_000_000_000i64 {
+        fail .InvalidNumber(text.clone())
+    }
+    let d: Decimal = Decimal {
+        negative: neg
+        digits: digits
+        point: total_pt.to_i32()
+    }
+    nf_normalize_decimal(mut d)
+    .Finite(d)
+}
+
+/// Evaluates whether magnitude should round up from `q` to `q + 1` under `mode`.
+/// `cmp_half`: `-1` if `rem < half`, `0` if `rem == half`, `1` if `rem > half`.
+priv fn nf_should_round_up(mode: RoundingMode, negative: bool, has_rem: bool, cmp_half: i8, q_is_odd: bool) -> bool {
+    if !has_rem { return false }
+    match mode {
+        .Ceil => !negative
+        .Floor => negative
+        .Expand => true
+        .Trunc => false
+        .HalfCeil => cmp_half > 0i8 || (cmp_half == 0i8 && !negative)
+        .HalfFloor => cmp_half > 0i8 || (cmp_half == 0i8 && negative)
+        .HalfExpand => cmp_half >= 0i8
+        .HalfTrunc => cmp_half > 0i8
+        .HalfEven => cmp_half > 0i8 || (cmp_half == 0i8 && q_is_odd)
+    }
+}
+
+/// Adds `1` to a big-endian ASCII digit vector, returning true if a new leading `'1'` was inserted.
+priv fn nf_increment_digits(mut digits: Vec<u8>) -> bool {
+    let i: u64 = digits.len()
+    while i > 0u64 {
+        i -= 1u64
+        let b: u8 = digits[i]
+        if b == '9' {
+            digits[i] = '0'
+        } else {
+            digits[i] = b + 1u8
+            return false
+        }
+    }
+    // All nines carried out: build `1` followed by zeros.
+    let out: Vec<u8> = Vec.with_capacity<u8>(digits.len() + 1u64)
+    out.push('1')
+    for b in digits {
+        out.push(b)
+    }
+    digits = out
+    true
+}
+
+/// Multiplies a big-endian ASCII digit vector by `factor > 0` (`u64`), returning normalized digits.
+priv fn nf_mul_digits_u64(digits: [u8], factor: u64) -> Vec<u8> {
+    if digits.is_empty() || factor == 0u64 { return [] }
+    let rev: Vec<u8> = Vec.with_capacity<u8>(digits.len() + 5u64)
+    let carry: u64 = 0u64
+    let i: u64 = digits.len()
+    while i > 0u64 {
+        i -= 1u64
+        let prod: u64 = (digits[i] - '0').to_u64() * factor + carry
+        rev.push('0' + (prod % 10u64).to_u8())
+        carry = prod / 10u64
+    }
+    while carry > 0u64 {
+        rev.push('0' + (carry % 10u64).to_u8())
+        carry /= 10u64
+    }
+    rev.reverse()
+    rev
+}
+
+/// Rounds `d` at exact decimal position `round_exp` (rounding to multiples of `inc * 10^round_exp`)
+/// using any of the 9 ECMA-402 `RoundingMode`s.
+priv fn nf_round_to_increment(mut d: Decimal, round_exp: i32, inc: u16, mode: RoundingMode) {
+    if d.digits.is_empty() { return }
+    let keep_i32: i32 = d.point - round_exp
+    let inc_u64: u64 = inc.to_u64()
+
+    // Fast path for `inc == 1` (covers fraction, significant, compact, scientific).
+    if inc_u64 <= 1u64 {
+        if keep_i32 < 0i32 {
+            // Entire number is strictly less than 0.5 * 10^round_exp.
+            let up: bool = nf_should_round_up(mode, d.negative, true, -1i8, false)
+            if up {
+                d.digits = ['1']
+                d.point = round_exp + 1i32
+            } else {
+                d.digits = []
+                d.point = 0i32
+            }
+            return
+        }
+        let k: u64 = keep_i32.to_u64()
+        let n: u64 = d.digits.len()
+        if k >= n {
+            return
+        }
+        // `k < n` and `d` is normalized so `d.digits[n - 1] != '0'`, meaning remainder is non-zero.
+        let first_drop: u8 = d.digits[k]
+        let has_more: bool = k + 1u64 < n
+        let cmp_half: i8 = if first_drop < '5' {
+            -1i8
+        } else if first_drop > '5' || has_more {
+            1i8
+        } else {
+            0i8
+        }
+        let q_is_odd: bool = if k > 0u64 { ((d.digits[k - 1u64] - '0') % 2u8) == 1u8 } else { false }
+        let up: bool = nf_should_round_up(mode, d.negative, true, cmp_half, q_is_odd)
+        d.digits.truncate(k)
+        if up {
+            let grew: bool = nf_increment_digits(mut d.digits)
+            if grew {
+                d.point = if k == 0u64 { round_exp + 1i32 } else { d.point + 1i32 }
+            }
+        }
+        nf_normalize_decimal(mut d)
+        return
+    }
+
+    // General arbitrary-precision rounding for `inc > 1` (`2, 5, 10, 20, 25, ..., 5000`).
+    // Partition `d` at `round_exp` into integer digit prefix (scaled by 10^round_exp) and fractional tail.
+    let n: u64 = d.digits.len()
+    let q_digits: Vec<u8> = Vec.with_capacity<u8>(if keep_i32 > 0i32 { keep_i32.to_u64() } else { 1u64 })
+    let rem_int: u64 = 0u64
+
+    if keep_i32 > 0i32 {
+        let keep_u: u64 = keep_i32.to_u64()
+        for idx in 0u64..keep_u {
+            let dig: u64 = if idx < n { (d.digits[idx] - '0').to_u64() } else { 0u64 }
+            let cur: u64 = rem_int * 10u64 + dig
+            let qd: u64 = cur / inc_u64
+            rem_int = cur % inc_u64
+            if !q_digits.is_empty() || qd > 0u64 {
+                q_digits.push('0' + qd.to_u8())
+            }
+        }
+    }
+
+    // Fractional tail strictly below `round_exp`.
+    let has_frac: bool = false
+    let frac_cmp_half: i8 = -1i8
+    if keep_i32 < 0i32 {
+        // Number is < 10^round_exp, so `rem_int == 0` and `frac < 0.5`.
+        has_frac = true
+        frac_cmp_half = -1i8
+    } else {
+        let k: u64 = keep_i32.to_u64()
+        if k < n {
+            has_frac = true
+            let fd: u8 = d.digits[k]
+            let more: bool = k + 1u64 < n
+            frac_cmp_half = if fd < '5' {
+                -1i8
+            } else if fd > '5' || more {
+                1i8
+            } else {
+                0i8
+            }
+        }
+    }
+
+    let has_rem: bool = rem_int > 0u64 || has_frac
+    if !has_rem { return }
+
+    let two_rem: u64 = rem_int * 2u64
+    let cmp_half: i8 = if two_rem > inc_u64 {
+        1i8
+    } else if two_rem == inc_u64 {
+        if has_frac { 1i8 } else { 0i8 }
+    } else if two_rem + 1u64 == inc_u64 {
+        // Odd increment (e.g. 5 or 25): `rem_int + frac` vs `inc/2` reduces to `frac` vs `0.5`.
+        if !has_frac { -1i8 } else { frac_cmp_half }
+    } else {
+        -1i8
+    }
+
+    let q_is_odd: bool = if q_digits.is_empty() {
+        false
+    } else {
+        ((q_digits[q_digits.len() - 1u64] - '0') % 2u8) == 1u8
+    }
+    let up: bool = nf_should_round_up(mode, d.negative, true, cmp_half, q_is_odd)
+    if up {
+        let _ = nf_increment_digits(mut q_digits)
+    }
+
+    let scaled: Vec<u8> = nf_mul_digits_u64(q_digits, inc_u64)
+    let scaled_len: i32 = scaled.len().to_i32()
+    d.digits = scaled
+    d.point = if d.digits.is_empty() { 0i32 } else { scaled_len + round_exp }
+    nf_normalize_decimal(mut d)
+}
+
+priv fn nf_round_fraction(d: Decimal, min: u8, max: u8, inc: u16, mode: RoundingMode) -> (Decimal, u64, i32) {
+    let out: Decimal = d.clone()
+    let round_exp: i32 = -(max.to_i32())
+    nf_round_to_increment(mut out, round_exp, inc, mode)
+    (out, min.to_u64(), round_exp)
+}
+
+priv fn nf_round_significant(d: Decimal, min: u8, max: u8, mode: RoundingMode) -> (Decimal, u64, i32) {
+    let out: Decimal = d.clone()
+    let init_exp: i32 = if out.is_zero() { 1i32 - max.to_i32() } else { out.point - max.to_i32() }
+    nf_round_to_increment(mut out, init_exp, 1u16, mode)
+    let pt: i32 = if out.is_zero() { 1i32 } else { out.point }
+    let mag: i32 = pt - max.to_i32()
+    let shown: i32 = min.to_i32() - pt
+    let min_frac: u64 = if shown > 0i32 { shown.to_u64() } else { 0u64 }
+    (out, min_frac, mag)
+}
+
+priv fn nf_apply_rounding(d: Decimal, spec: NfRoundingSpec, inc: u16, mode: RoundingMode) -> (Decimal, u64) {
+    match spec {
+        .Fraction { min, max } => {
+            let (r, mf, _): (Decimal, u64, i32) = nf_round_fraction(d, min, max, inc, mode)
+            (r, mf)
+        }
+        .Significant { min, max } => {
+            let (r, mf, _): (Decimal, u64, i32) = nf_round_significant(d, min, max, mode)
+            (r, mf)
+        }
+        .Both { min_frac, max_frac, min_sig, max_sig, more } => {
+            let (rf, mff, exp_f): (Decimal, u64, i32) = nf_round_fraction(d, min_frac, max_frac, 1u16, mode)
+            let (rs, mfs, exp_s): (Decimal, u64, i32) = nf_round_significant(d, min_sig, max_sig, mode)
+            let pick_sig: bool = (exp_s <= exp_f) == more
+            if pick_sig { (rs, mfs) } else { (rf, mff) }
+        }
+    }
+}
+
+/// Splits `d` into ASCII integer and fraction digit strings padded to `min_int` and `min_frac`.
+priv fn nf_split_digits(d: Decimal, min_int: u8, min_frac: u64, strip_if_integer: bool) -> (str, str) {
+    let int_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let frac_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n: u64 = d.digits.len()
+
+    if d.point > 0i32 {
+        let pt_u: u64 = d.point.to_u64()
+        let lead_zeros: u64 = if pt_u < min_int.to_u64() { min_int.to_u64() - pt_u } else { 0u64 }
+        for _ in 0u64..lead_zeros { int_buf.push_byte('0') }
+        for i in 0u64..pt_u {
+            int_buf.push_byte(if i < n { d.digits[i] } else { '0' })
+        }
+        for i in pt_u..n {
+            frac_buf.push_byte(d.digits[i])
+        }
+    } else {
+        let m_int: u64 = if min_int < 1u8 { 1u64 } else { min_int.to_u64() }
+        for _ in 0u64..m_int { int_buf.push_byte('0') }
+        let frac_lead: u64 = (-d.point).to_u64()
+        if n > 0u64 {
+            for _ in 0u64..frac_lead { frac_buf.push_byte('0') }
+            for i in 0u64..n { frac_buf.push_byte(d.digits[i]) }
+        }
+    }
+
+    while frac_buf.len() < min_frac {
+        frac_buf.push_byte('0')
+    }
+
+    if strip_if_integer && frac_buf.len() > 0u64 {
+        let all_zero: bool = true
+        let fv: [u8] = frac_buf.view_of()
+        for i in 0u64..fv.len() {
+            if fv[i] != '0' {
+                all_zero = false
+                break
+            }
+        }
+        if all_zero {
+            frac_buf.clear()
+        }
+    }
+
+    let int_s: str = std.text.from_utf8_lossy(int_buf.view_of())
+    let frac_s: str = std.text.from_utf8_lossy(frac_buf.view_of())
+    (int_s, frac_s)
+}
+
+/// Converts a formatted `(int_s, frac_s, exp)` into a `bintl.Number` for CLDR plural rule evaluation.
+priv fn nf_to_bintl_number(negative: bool, int_s: str, frac_s: str, exp: i32) -> bintl.Number {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity(int_s.len() + frac_s.len() + 2u64)
+    if negative { raw.push_byte('-') }
+    raw.push_str(int_s)
+    if !frac_s.is_empty() {
+        raw.push_byte('.')
+        raw.push_str(frac_s)
+    }
+    let s: str = raw.to_str() catch { std.Malformed { .. } => "0" }
+    let n: bintl.Number = bintl.Number.parse(s) ?? bintl.Number.from_u64(0u64)
+    n.with_exponent(exp)
+}
+
+// ---------------------------------------------------------------------------
+// Parts construction, bidi-mark splitting, grouping, currency spacing & units
+// ---------------------------------------------------------------------------
+
+priv fn nf_push_part(mut parts: Vec<FormatPart>, kind: PartKind, value: str) {
+    if !value.is_empty() {
+        parts.push(FormatPart.new(kind, value))
+    }
+}
+
+priv fn nf_is_bidi_or_space(cp: u32) -> bool {
+    cp == 0x20u32 || cp == 0xa0u32 || cp == 0x202fu32 || cp == 0x2009u32
+        || cp == 0x09u32 || cp == 0x0au32 || cp == 0x0du32
+        || cp == 0x200eu32 || cp == 0x200fu32 || cp == 0x061cu32
+}
+
+/// Emits `text` splitting leading/trailing spaces and bidi marks (`U+200E`, `U+200F`, `U+061C`)
+/// into separate `PartKind.Literal` parts, matching ECMA-402 / V8 `formatToParts`.
+priv fn nf_push_spaced(mut parts: Vec<FormatPart>, kind: PartKind, text: str) {
+    let len: u64 = text.len()
+    if len == 0u64 { return }
+    let start: u64 = 0u64
+    while start < len {
+        let dec: std.text.Decoded = std.text.decode_char(text, start)
+        if !nf_is_bidi_or_space(dec.c) { break }
+        start += dec.len
+    }
+    if start == len {
+        nf_push_part(mut parts, .Literal, text)
+        return
+    }
+    let end: u64 = start
+    let cursor: u64 = start
+    while cursor < len {
+        let dec: std.text.Decoded = std.text.decode_char(text, cursor)
+        cursor += dec.len
+        if !nf_is_bidi_or_space(dec.c) {
+            end = cursor
+        }
+    }
+    if start > 0u64 {
+        let pre: view str = text[0u64..start]
+        nf_push_part(mut parts, .Literal, pre.to_owned())
+    }
+    let core: view str = text[start..end]
+    nf_push_part(mut parts, kind, core.to_owned())
+    if end < len {
+        let suf: view str = text[end..]
+        nf_push_part(mut parts, .Literal, suf.to_owned())
+    }
+}
+
+priv fn nf_is_currency_sign_cp(cp: u32) -> bool {
+    cp == 0x24u32
+        || (cp >= 0xa2u32 && cp <= 0xa5u32)
+        || cp == 0x058fu32
+        || cp == 0x060bu32
+        || (cp >= 0x09f2u32 && cp <= 0x09f3u32)
+        || cp == 0x0e3fu32
+        || cp == 0x17dbu32
+        || (cp >= 0x20a0u32 && cp <= 0x20c0u32)
+        || cp == 0xfdfcu32
+        || (cp >= 0xffe0u32 && cp <= 0xffe1u32)
+        || (cp >= 0xffe5u32 && cp <= 0xffe6u32)
+}
+
+/// CLDR `currencySpacing` rule (`[[:^S:]&[:^Z:]]`): true when a currency symbol ending/starting
+/// with `cp` requires a NBSP between the symbol and adjacent digits.
+priv fn nf_spaced_from_digits(cp: u32) -> bool {
+    !nf_is_currency_sign_cp(cp) && !nf_is_bidi_or_space(cp)
+}
+
+priv fn nf_last_scalar(s: str) -> Option<std.text.Char> {
+    let len: u64 = s.len()
+    if len == 0u64 { return .None }
+    let i: u64 = 0u64
+    let last: std.text.Char = '\0'
+    while i < len {
+        let dec: std.text.Decoded = std.text.decode_char(s, i)
+        last = dec.c
+        i += dec.len
+    }
+    .Some(last)
+}
+
+priv fn nf_first_scalar(s: str) -> Option<std.text.Char> {
+    if s.is_empty() { return .None }
+    .Some(std.text.decode_char(s, 0u64).c)
+}
+
+priv fn nf_emit_grouped_int(
+    mut parts: Vec<FormatPart>,
+    int_s: str,
+    symbols: ResolvedNumberSymbols,
+    grouping: GroupingMode,
+    group_sep: str,
+) {
+    let primary: u64 = symbols.primary_group.to_u64()
+    let secondary: u64 = symbols.secondary_group.to_u64()
+    let len: u64 = int_s.len()
+    let should_group: bool = match grouping {
+        .False => false
+        .Always => primary > 0u64 && len > primary
+        .Min2 => primary > 0u64 && len >= primary + 2u64
+        .Auto => primary > 0u64 && len >= primary + symbols.min_grouping_digits.to_u64()
+    }
+    if !should_group {
+        nf_push_part(mut parts, .Integer, int_s)
+        return
+    }
+    let cuts: Vec<u64> = []
+    let end: u64 = len
+    let gsize: u64 = primary
+    while end > gsize {
+        end -= gsize
+        cuts.push(end)
+        if secondary > 0u64 {
+            gsize = secondary
+        }
+    }
+    let start: u64 = 0u64
+    let ci: u64 = cuts.len()
+    while ci > 0u64 {
+        ci -= 1u64
+        let cut: u64 = cuts[ci]
+        let seg: view str = int_s[start..cut]
+        nf_push_part(mut parts, .Integer, seg.to_owned())
+        nf_push_part(mut parts, .Group, group_sep)
+        start = cut
+    }
+    let tail: view str = int_s[start..]
+    nf_push_part(mut parts, .Integer, tail.to_owned())
+}
+
+priv fn nf_emit_digits(
+    mut parts: Vec<FormatPart>,
+    int_s: str,
+    frac_s: str,
+    symbols: ResolvedNumberSymbols,
+    grouping: GroupingMode,
+    dec_sep: str,
+    grp_sep: str,
+) {
+    nf_emit_grouped_int(mut parts, int_s, symbols, grouping, grp_sep)
+    if !frac_s.is_empty() {
+        nf_push_part(mut parts, .Decimal, dec_sep)
+        nf_push_part(mut parts, .Fraction, frac_s)
+    }
+}
+
+priv fn nf_div_euclid_i32(a: i32, b: i32) -> i32 {
+    let q: i32 = a / b
+    let r: i32 = a % b
+    if r < 0i32 { q - 1i32 } else { q }
+}
+
+priv fn nf_clamp_mag_u8(mag: i32) -> u8 {
+    if mag <= 0i32 {
+        0u8
+    } else if mag > 255i32 {
+        255u8
+    } else {
+        mag.to_u8()
+    }
+}
+
+priv fn nf_valid_rounding_increment(inc: u16) -> bool {
+    match inc {
+        1u16 | 2u16 | 5u16 | 10u16 | 20u16 | 25u16 | 50u16 | 100u16 | 200u16 | 250u16 | 500u16 | 1000u16 | 2000u16 | 2500u16 | 5000u16 => true
+        _ => false
+    }
+}
+
+priv fn nf_validate_currency_code(code: str) -> str fails { bintl.IntlError } {
+    let trimmed: str = code.trim()
+    if trimmed.len() != 3u64 {
+        fail .InvalidCurrency(code.clone())
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(3u64)
+    for i in 0u64..3u64 {
+        let b: u8 = trimmed.byte(i)
+        if !std.text.is_ascii_alpha(b) {
+            fail .InvalidCurrency(code.clone())
+        }
+        out.push_byte(if b >= 'a' && b <= 'z' { b - 32u8 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => fail .InvalidCurrency(code.clone()) }
+}
+
+priv fn nf_unit_display_code(d: bintl.UnitDisplay) -> u8 {
+    match d {
+        .Short => 0u8
+        .Long => 1u8
+        .Narrow => 2u8
+    }
+}
+
+/// Fallback unit patterns for extended ECMA-402 units (temperature, speed, digital, angle, percent)
+/// when running under lean `LocaleDataProvider.Core`. Under `LocaleDataProvider.Full`, the provider
+/// returns full CLDR 49 localized patterns directly.
+priv fn nf_fallback_extra_unit_pattern(unit: str, width: u8, plural_cat: u8) -> Option<str> {
+    let one: bool = plural_cat == 1u8
+    match unit {
+        "celsius" => .Some(if width == 1u8 { if one { "{n} degree Celsius" } else { "{n} degrees Celsius" } } else { "{n}°C" })
+        "fahrenheit" => .Some(if width == 1u8 { if one { "{n} degree Fahrenheit" } else { "{n} degrees Fahrenheit" } } else { "{n}°F" })
+        "degree" => .Some(if width == 1u8 { if one { "{n} degree" } else { "{n} degrees" } } else if width == 0u8 { "{n} deg" } else { "{n}°" })
+        "percent" => .Some(if width == 1u8 { "{n} percent" } else { "{n}%" })
+        "kilometer-per-hour" => .Some(if width == 1u8 { if one { "{n} kilometer per hour" } else { "{n} kilometers per hour" } } else { "{n} km/h" })
+        "mile-per-hour" => .Some(if width == 1u8 { if one { "{n} mile per hour" } else { "{n} miles per hour" } } else { "{n} mph" })
+        "meter-per-second" => .Some(if width == 1u8 { if one { "{n} meter per second" } else { "{n} meters per second" } } else { "{n} m/s" })
+        "byte" => .Some(if width == 1u8 { if one { "{n} byte" } else { "{n} bytes" } } else if width == 0u8 { "{n} byte" } else { "{n}B" })
+        "kilobyte" => .Some(if width == 1u8 { if one { "{n} kilobyte" } else { "{n} kilobytes" } } else if width == 0u8 { "{n} kB" } else { "{n}kB" })
+        "megabyte" => .Some(if width == 1u8 { if one { "{n} megabyte" } else { "{n} megabytes" } } else if width == 0u8 { "{n} MB" } else { "{n}MB" })
+        "gigabyte" => .Some(if width == 1u8 { if one { "{n} gigabyte" } else { "{n} gigabytes" } } else if width == 0u8 { "{n} GB" } else { "{n}GB" })
+        "terabyte" => .Some(if width == 1u8 { if one { "{n} terabyte" } else { "{n} terabytes" } } else if width == 0u8 { "{n} TB" } else { "{n}TB" })
+        "petabyte" => .Some(if width == 1u8 { if one { "{n} petabyte" } else { "{n} petabytes" } } else if width == 0u8 { "{n} PB" } else { "{n}PB" })
+        "bit" => .Some(if width == 1u8 { if one { "{n} bit" } else { "{n} bits" } } else if width == 0u8 { "{n} bit" } else { "{n}b" })
+        "kilobit" => .Some(if width == 1u8 { if one { "{n} kilobit" } else { "{n} kilobits" } } else if width == 0u8 { "{n} kb" } else { "{n}kb" })
+        "megabit" => .Some(if width == 1u8 { if one { "{n} megabit" } else { "{n} megabits" } } else if width == 0u8 { "{n} Mb" } else { "{n}Mb" })
+        "gigabit" => .Some(if width == 1u8 { if one { "{n} gigabit" } else { "{n} gigabits" } } else if width == 0u8 { "{n} Gb" } else { "{n}Gb" })
+        "terabit" => .Some(if width == 1u8 { if one { "{n} terabit" } else { "{n} terabits" } } else if width == 0u8 { "{n} Tb" } else { "{n}Tb" })
+        _ => .None
+    }
+}
+
+priv fn nf_lookup_unit_pattern(lang: str, territory: str, unit: str, width: u8, plural_cat: u8) -> Option<str> needs { bintl.LocaleDataProvider } {
+    if bintl.LocaleDataProvider.unit_pattern(lang, territory, unit, width, plural_cat) is .Some(p) {
+        return .Some(p)
+    }
+    nf_fallback_extra_unit_pattern(unit, width, plural_cat)
+}
+
+priv fn nf_fallback_currency_name(code: str, plural_cat: u8) -> str {
+    let one: bool = plural_cat == 1u8
+    match code {
+        "USD" => if one { "US dollar" } else { "US dollars" }
+        "EUR" => if one { "euro" } else { "euros" }
+        "GBP" => if one { "British pound" } else { "British pounds" }
+        "JPY" => "Japanese yen"
+        "CNY" => "Chinese yuan"
+        "CHF" => if one { "Swiss franc" } else { "Swiss francs" }
+        "CAD" => if one { "Canadian dollar" } else { "Canadian dollars" }
+        "AUD" => if one { "Australian dollar" } else { "Australian dollars" }
+        "INR" => if one { "Indian rupee" } else { "Indian rupees" }
+        "BRL" => if one { "Brazilian real" } else { "Brazilian reals" }
+        "KRW" => "South Korean won"
+        "MXN" => if one { "Mexican peso" } else { "Mexican pesos" }
+        "PLN" => if one { "Polish zloty" } else { "Polish zlotys" }
+        "SEK" => if one { "Swedish krona" } else { "Swedish kronor" }
+        "NOK" => if one { "Norwegian krone" } else { "Norwegian kroner" }
+        "DKK" => if one { "Danish krone" } else { "Danish kroner" }
+        "TRY" => "Turkish lira"
+        "RUB" => if one { "Russian ruble" } else { "Russian rubles" }
+        _ => code.clone()
+    }
+}
+
+priv fn nf_fallback_accounting_pattern(lang: str, neg_pattern: str) -> str {
+    match lang {
+        "en" | "ja" | "zh" | "ko" | "hi" | "th" | "vi" | "id" | "ms" => "({s}{n})"
+        _ => neg_pattern.clone()
+    }
+}
+
+priv fn nf_split_placeholder(pattern: str) -> (str, str) {
+    if (try pattern.find("{n}")) is .Ok(pos) {
+        let before: view str = pattern[0u64..pos]
+        let after: view str = pattern[(pos + 3u64)..]
+        return (before.to_owned(), after.to_owned())
+    }
+    if (try pattern.find("{0}")) is .Ok(pos) {
+        let before: view str = pattern[0u64..pos]
+        let after: view str = pattern[(pos + 3u64)..]
+        return (before.to_owned(), after.to_owned())
+    }
+    ("", pattern.clone())
+}
+
+priv fn nf_push_unit_text(mut parts: Vec<FormatPart>, text: str) {
+    nf_push_spaced(mut parts, .Unit, text)
+}
+
+priv fn nf_push_compact_text(mut parts: Vec<FormatPart>, text: str) {
+    nf_push_spaced(mut parts, .Compact, text)
+}
+
+priv fn nf_apply_currency_pattern(
+    mut parts: Vec<FormatPart>,
+    pattern: str,
+    symbol: str,
+    move body: Vec<FormatPart>,
+    force_space: bool,
+) {
+    let len: u64 = pattern.len()
+    let lit_start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < len {
+        if i + 2u64 < len && pattern.byte(i) == '{' && pattern.byte(i + 2u64) == '}' {
+            let tag: u8 = pattern.byte(i + 1u64)
+            if tag == 's' {
+                if i > lit_start {
+                    let seg: view str = pattern[lit_start..i]
+                    nf_push_part(mut parts, .Literal, seg.to_owned())
+                }
+                nf_push_part(mut parts, .Currency, symbol)
+                // If `{n}` immediately follows `{s}` and `force_space` is true, insert NBSP.
+                if force_space && i + 5u64 < len && pattern.byte(i + 3u64) == '{' && pattern.byte(i + 4u64) == 'n' && pattern.byte(i + 5u64) == '}' {
+                    nf_push_part(mut parts, .Literal, "\u{00a0}")
+                }
+                i += 3u64
+                lit_start = i
+                continue
+            }
+            if tag == 'n' {
+                if i > lit_start {
+                    let seg: view str = pattern[lit_start..i]
+                    nf_push_part(mut parts, .Literal, seg.to_owned())
+                }
+                for p in body {
+                    parts.push(p.clone())
+                }
+                i += 3u64
+                lit_start = i
+                continue
+            }
+        }
+        i += 1u64
+    }
+    if len > lit_start {
+        let tail: view str = pattern[lit_start..len]
+        nf_push_part(mut parts, .Literal, tail.to_owned())
+    }
+}
+
+/// Creates a validated ECMA-402 `EcmaNumberFormat` for `locale` and `options`.
+pub fn EcmaNumberFormat.new(
+    locale: bintl.Locale,
+    options: EcmaNumberOptions,
+) -> EcmaNumberFormat needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    if options.minimum_integer_digits < 1u8 || options.minimum_integer_digits > 21u8 {
+        fail .InvalidOptions("minimumIntegerDigits must be in 1..=21")
+    }
+    if !nf_valid_rounding_increment(options.rounding_increment) {
+        fail .InvalidOptions("invalid roundingIncrement ${options.rounding_increment}")
+    }
+    if options.minimum_fraction_digits is .Some(mn) {
+        if mn > 100u8 { fail .InvalidOptions("minimumFractionDigits must be in 0..=100") }
+    }
+    if options.maximum_fraction_digits is .Some(mx) {
+        if mx > 100u8 { fail .InvalidOptions("maximumFractionDigits must be in 0..=100") }
+    }
+    if options.minimum_significant_digits is .Some(mn) {
+        if mn < 1u8 || mn > 21u8 { fail .InvalidOptions("minimumSignificantDigits must be in 1..=21") }
+    }
+    if options.maximum_significant_digits is .Some(mx) {
+        if mx < 1u8 || mx > 21u8 { fail .InvalidOptions("maximumSignificantDigits must be in 1..=21") }
+    }
+
+    let territory: str = locale.territory.clone() ?? ""
+    let currency_code: Option<str> = .None
+    let currency_sym_text: str = ""
+    let currency_minor: u8 = 2u8
+    if options.style is .Currency {
+        let .Some(raw_code) = options.currency else {
+            fail .InvalidOptions("currency is required when style is `currency`")
+        }
+        let iso: str = nf_validate_currency_code(raw_code)?
+        currency_minor = bintl.LocaleDataProvider.currency_minor_digits(iso)
+        currency_sym_text = match options.currency_display {
+            .Symbol => bintl.LocaleDataProvider.currency_symbol(locale.language, territory, iso, false)
+            .NarrowSymbol => bintl.LocaleDataProvider.currency_symbol(locale.language, territory, iso, true)
+            .Code => iso.clone()
+            .Name => iso.clone()
+        }
+        currency_code = .Some(iso)
+    }
+
+    let unit_id: Option<str> = .None
+    if options.style is .Unit {
+        let .Some(raw_unit) = options.unit else {
+            fail .InvalidOptions("unit is required when style is `unit`")
+        }
+        let trimmed: str = raw_unit.trim()
+        if nf_lookup_unit_pattern(locale.language, territory, trimmed, nf_unit_display_code(options.unit_display), 5u8).is_none() {
+            fail .InvalidOptions("`$raw_unit` is not a supported unit")
+        }
+        unit_id = .Some(trimmed)
+    }
+
+    // ECMA-402 SetNumberFormatDigitOptions.
+    let has_frac: bool = options.minimum_fraction_digits.is_some() || options.maximum_fraction_digits.is_some()
+    let has_sig: bool = options.minimum_significant_digits.is_some() || options.maximum_significant_digits.is_some()
+    let has_sd_or_fd: bool = has_frac || has_sig
+
+    let default_min_frac: u8 = if options.style is .Currency && options.notation is .Standard {
+        currency_minor
+    } else {
+        0u8
+    }
+    let default_max_frac: u8 = match options.style {
+        .Currency => if options.notation is .Standard { currency_minor } else { 0u8 }
+        .Percent => 0u8
+        _ => if options.notation is .Compact { 0u8 } else { 3u8 }
+    }
+
+    let spec: NfRoundingSpec = .Fraction { min: 0u8, max: 3u8 }
+    let res_min_frac: Option<u8> = .None
+    let res_max_frac: Option<u8> = .None
+    let res_min_sig: Option<u8> = .None
+    let res_max_sig: Option<u8> = .None
+
+    if !has_sd_or_fd && options.notation is .Compact {
+        // ECMA-402 compact default: morePrecision with fd=(0,0) and sd=(1,2).
+        let more: bool = !(options.rounding_priority is .LessPrecision)
+        spec = .Both {
+            min_frac: 0u8
+            max_frac: 0u8
+            min_sig: 1u8
+            max_sig: 2u8
+            more: more
+        }
+        res_min_frac = .Some(0u8)
+        res_max_frac = .Some(0u8)
+        res_min_sig = .Some(1u8)
+        res_max_sig = .Some(2u8)
+    } else if has_sig && (has_frac || !(options.rounding_priority is .Auto)) {
+        let mn_s: u8 = options.minimum_significant_digits ?? 1u8
+        let mx_s: u8 = options.maximum_significant_digits ?? 21u8
+        if mn_s > mx_s { fail .InvalidOptions("minimumSignificantDigits exceeds maximumSignificantDigits") }
+        let mn_f: u8 = options.minimum_fraction_digits ?? default_min_frac
+        let base_mx_f: u8 = if default_max_frac > mn_f { default_max_frac } else { mn_f }
+        let mx_f: u8 = options.maximum_fraction_digits ?? base_mx_f
+        if mn_f > mx_f { fail .InvalidOptions("minimumFractionDigits exceeds maximumFractionDigits") }
+        if options.rounding_priority is .Auto {
+            // ECMA-402: when both are specified with roundingPriority == "auto", significant digits win.
+            spec = .Significant { min: mn_s, max: mx_s }
+            res_min_sig = .Some(mn_s)
+            res_max_sig = .Some(mx_s)
+        } else {
+            let more: bool = options.rounding_priority is .MorePrecision
+            spec = .Both {
+                min_frac: mn_f
+                max_frac: mx_f
+                min_sig: mn_s
+                max_sig: mx_s
+                more: more
+            }
+            res_min_frac = .Some(mn_f)
+            res_max_frac = .Some(mx_f)
+            res_min_sig = .Some(mn_s)
+            res_max_sig = .Some(mx_s)
+        }
+    } else if has_sig {
+        let mn_s: u8 = options.minimum_significant_digits ?? 1u8
+        let mx_s: u8 = options.maximum_significant_digits ?? 21u8
+        if mn_s > mx_s { fail .InvalidOptions("minimumSignificantDigits exceeds maximumSignificantDigits") }
+        spec = .Significant { min: mn_s, max: mx_s }
+        res_min_sig = .Some(mn_s)
+        res_max_sig = .Some(mx_s)
+    } else {
+        let mn_f: u8 = options.minimum_fraction_digits ?? default_min_frac
+        let base_mx_f: u8 = if default_max_frac > mn_f { default_max_frac } else { mn_f }
+        let mx_f: u8 = options.maximum_fraction_digits ?? base_mx_f
+        if mn_f > mx_f { fail .InvalidOptions("minimumFractionDigits exceeds maximumFractionDigits") }
+        spec = .Fraction { min: mn_f, max: mx_f }
+        res_min_frac = .Some(mn_f)
+        res_max_frac = .Some(mx_f)
+    }
+
+    if options.rounding_increment != 1u16 {
+        let valid_for_inc: bool = match spec {
+            .Fraction { min, max } => min == max
+            _ => false
+        }
+        if !valid_for_inc {
+            fail .InvalidOptions("roundingIncrement != 1 requires fraction digits with min == max")
+        }
+    }
+
+    let grouping: GroupingMode = match options.use_grouping {
+        .Some(g) => g
+        .None => if options.notation is .Compact { .Min2 } else { .Auto }
+    }
+
+    let syms: ResolvedNumberSymbols = resolve_number_symbols(locale, options.numbering_system)
+    let locale_tag: str = if syms.numbering.name != "latn" && locale.u_extension("nu").is_some() {
+        "${locale.base_tag()}-u-nu-${syms.numbering.name}"
+    } else {
+        locale.base_tag()
+    }
+
+    EcmaNumberFormat {
+        locale_tag: locale_tag
+        lang: locale.language.clone()
+        territory: territory
+        style: options.style
+        currency_code: currency_code
+        currency_display: options.currency_display
+        currency_sign: options.currency_sign
+        currency_symbol_text: currency_sym_text
+        unit_id: unit_id
+        unit_display: options.unit_display
+        notation: options.notation
+        compact_display: options.compact_display
+        sign_display: options.sign_display
+        grouping: grouping
+        min_integer_digits: options.minimum_integer_digits
+        rounding_spec: spec
+        min_frac_opt: res_min_frac
+        max_frac_opt: res_max_frac
+        min_sig_opt: res_min_sig
+        max_sig_opt: res_max_sig
+        rounding_mode: options.rounding_mode
+        rounding_increment: options.rounding_increment
+        rounding_priority: options.rounding_priority
+        trailing_zero_display: options.trailing_zero_display
+        symbols: syms
+        plural_rules: bintl.PluralRules.new(locale, .Cardinal)
+    }
+}
+
+/// Returns the resolved options of this `EcmaNumberFormat`.
+pub fn EcmaNumberFormat.resolved_options(fmt: EcmaNumberFormat) -> ResolvedNumberFormatOptions {
+    ResolvedNumberFormatOptions {
+        locale: fmt.locale_tag.clone()
+        numbering_system: fmt.symbols.numbering.name.clone()
+        style: fmt.style
+        currency: fmt.currency_code.clone()
+        currency_display: if fmt.style is .Currency { .Some(fmt.currency_display) } else { .None }
+        currency_sign: if fmt.style is .Currency { .Some(fmt.currency_sign) } else { .None }
+        unit: fmt.unit_id.clone()
+        unit_display: if fmt.style is .Unit { .Some(fmt.unit_display) } else { .None }
+        minimum_integer_digits: fmt.min_integer_digits
+        minimum_fraction_digits: fmt.min_frac_opt
+        maximum_fraction_digits: fmt.max_frac_opt
+        minimum_significant_digits: fmt.min_sig_opt
+        maximum_significant_digits: fmt.max_sig_opt
+        use_grouping: fmt.grouping
+        notation: fmt.notation
+        compact_display: if fmt.notation is .Compact { .Some(fmt.compact_display) } else { .None }
+        sign_display: fmt.sign_display
+        rounding_increment: fmt.rounding_increment
+        rounding_mode: fmt.rounding_mode
+        rounding_priority: fmt.rounding_priority
+        trailing_zero_display: fmt.trailing_zero_display
+    }
+}
+
+/// Formats `value` into parts AND returns the post-rounding `bintl.Number` for plural selection.
+pub fn EcmaNumberFormat.format_to_parts_with_plural_number(
+    fmt: EcmaNumberFormat,
+    value: DecimalValue,
+) -> (Vec<FormatPart>, Option<bintl.Number>) needs { bintl.LocaleDataProvider } {
+    let strip: bool = fmt.trailing_zero_display is .StripIfInteger
+    let dec_sep: str = if fmt.style is .Currency {
+        fmt.symbols.currency_decimal.clone() ?? fmt.symbols.decimal.clone()
+    } else {
+        fmt.symbols.decimal.clone()
+    }
+    let grp_sep: str = if fmt.style is .Currency {
+        fmt.symbols.currency_group.clone() ?? fmt.symbols.group.clone()
+    } else {
+        fmt.symbols.group.clone()
+    }
+
+    let body: Vec<FormatPart> = []
+    let negative: bool = false
+    let is_zero: bool = false
+    let plural_num: Option<bintl.Number> = .None
+
+    match value {
+        .Nan => {
+            is_zero = true
+            nf_push_part(mut body, .Nan, fmt.symbols.nan)
+        }
+        .Infinite { negative: neg } => {
+            negative = neg
+            nf_push_part(mut body, .Infinity, fmt.symbols.infinity)
+        }
+        .Finite(raw_d) => {
+            let d: Decimal = raw_d.clone()
+            negative = d.negative
+            if fmt.style is .Percent && !d.is_zero() {
+                d.point += 2i32
+            }
+            match fmt.notation {
+                .Standard => {
+                    let (rd, mf): (Decimal, u64) = nf_apply_rounding(d, fmt.rounding_spec, fmt.rounding_increment, fmt.rounding_mode)
+                    let (int_s, frac_s): (str, str) = nf_split_digits(rd, fmt.min_integer_digits, mf, strip)
+                    nf_emit_digits(mut body, int_s, frac_s, fmt.symbols, fmt.grouping, dec_sep, grp_sep)
+                    plural_num = .Some(nf_to_bintl_number(rd.negative, int_s, frac_s, 0i32))
+                    is_zero = rd.is_zero()
+                }
+                .Scientific | .Engineering => {
+                    let step: i32 = if fmt.notation is .Engineering { 3i32 } else { 1i32 }
+                    let exp: i32 = if d.is_zero() { 0i32 } else { nf_div_euclid_i32(d.magnitude(), step) * step }
+                    let scaled: Decimal = Decimal { negative: d.negative, digits: d.digits.clone(), point: d.point - exp }
+                    let (rd, mf): (Decimal, u64) = nf_apply_rounding(scaled, fmt.rounding_spec, fmt.rounding_increment, fmt.rounding_mode)
+                    // Check if rounding carried into the next exponent tier (e.g. 9.9995 -> 10).
+                    if !rd.is_zero() {
+                        let eff_mag: i32 = rd.magnitude() + exp
+                        let new_exp: i32 = nf_div_euclid_i32(eff_mag, step) * step
+                        if new_exp != exp {
+                            exp = new_exp
+                            let scaled2: Decimal = Decimal { negative: d.negative, digits: d.digits.clone(), point: d.point - exp }
+                            let (rd2, mf2): (Decimal, u64) = nf_apply_rounding(scaled2, fmt.rounding_spec, fmt.rounding_increment, fmt.rounding_mode)
+                            rd = rd2
+                            mf = mf2
+                        }
+                    }
+                    let (int_s, frac_s): (str, str) = nf_split_digits(rd, fmt.min_integer_digits, mf, strip)
+                    nf_emit_digits(mut body, int_s, frac_s, fmt.symbols, .False, dec_sep, grp_sep)
+                    nf_push_part(mut body, .ExponentSeparator, fmt.symbols.exponential)
+                    if exp < 0i32 {
+                        nf_push_spaced(mut body, .ExponentMinusSign, fmt.symbols.minus)
+                    }
+                    let exp_abs: u32 = if exp < 0i32 { (-exp).to_u32() } else { exp.to_u32() }
+                    nf_push_part(mut body, .ExponentInteger, std.text.show<u32>(exp_abs))
+                    plural_num = .Some(nf_to_bintl_number(rd.negative, int_s, frac_s, exp))
+                    is_zero = rd.is_zero()
+                }
+                .Compact => {
+                    let is_long: bool = fmt.compact_display is .Long
+                    let init_rule: bintl.CompactRule = if d.is_zero() {
+                        bintl.CompactRule { divisor_exp: 0u8, pattern: "{n}" }
+                    } else {
+                        bintl.LocaleDataProvider.compact_rule(fmt.lang, fmt.territory, is_long, nf_clamp_mag_u8(d.magnitude()), 5u8)
+                    }
+                    let exp: i32 = init_rule.divisor_exp.to_i32()
+                    let scaled: Decimal = Decimal {
+                        negative: d.negative
+                        digits: d.digits.clone()
+                        point: if d.is_zero() { 0i32 } else { d.point - exp }
+                    }
+                    let (rd, mf): (Decimal, u64) = nf_apply_rounding(scaled, fmt.rounding_spec, fmt.rounding_increment, fmt.rounding_mode)
+                    let eff_mag_u8: u8 = if rd.is_zero() { 0u8 } else { nf_clamp_mag_u8(rd.magnitude() + exp) }
+                    if !rd.is_zero() {
+                        let rule2: bintl.CompactRule = bintl.LocaleDataProvider.compact_rule(fmt.lang, fmt.territory, is_long, eff_mag_u8, 5u8)
+                        if rule2.divisor_exp != init_rule.divisor_exp {
+                            exp = rule2.divisor_exp.to_i32()
+                            let scaled2: Decimal = Decimal { negative: d.negative, digits: d.digits.clone(), point: d.point - exp }
+                            let (rd2, mf2): (Decimal, u64) = nf_apply_rounding(scaled2, fmt.rounding_spec, fmt.rounding_increment, fmt.rounding_mode)
+                            rd = rd2
+                            mf = mf2
+                            eff_mag_u8 = if rd.is_zero() { 0u8 } else { nf_clamp_mag_u8(rd.magnitude() + exp) }
+                        }
+                    }
+                    let (int_s, frac_s): (str, str) = nf_split_digits(rd, fmt.min_integer_digits, mf, strip)
+                    let pnum: bintl.Number = nf_to_bintl_number(rd.negative, int_s, frac_s, exp)
+                    let pcat: u8 = fmt.plural_rules.category(pnum).to_code()
+                    let final_rule: bintl.CompactRule = if rd.is_zero() {
+                        bintl.CompactRule { divisor_exp: 0u8, pattern: "{n}" }
+                    } else {
+                        bintl.LocaleDataProvider.compact_rule(fmt.lang, fmt.territory, is_long, eff_mag_u8, pcat)
+                    }
+                    let (c_before, c_after): (str, str) = nf_split_placeholder(final_rule.pattern)
+                    if !c_before.is_empty() { nf_push_compact_text(mut body, c_before) }
+                    nf_emit_digits(mut body, int_s, frac_s, fmt.symbols, fmt.grouping, dec_sep, grp_sep)
+                    if !c_after.is_empty() { nf_push_compact_text(mut body, c_after) }
+                    plural_num = .Some(pnum)
+                    is_zero = rd.is_zero()
+                }
+            }
+        }
+    }
+
+    // Decide sign: `.None` = none, `.Some(true)` = minus, `.Some(false)` = plus.
+    let sign_choice: Option<bool> = match fmt.sign_display {
+        .Never => .None
+        .Auto => if negative { .Some(true) } else { .None }
+        .Always => .Some(negative)
+        .ExceptZero => if !is_zero { .Some(negative) } else { .None }
+        .Negative => if negative && !is_zero { .Some(true) } else { .None }
+    }
+
+    let parts: Vec<FormatPart> = []
+    match fmt.style {
+        .Decimal => {
+            if sign_choice is .Some(is_neg) {
+                if is_neg { nf_push_spaced(mut parts, .MinusSign, fmt.symbols.minus) }
+                else { nf_push_spaced(mut parts, .PlusSign, fmt.symbols.plus) }
+            }
+            std.Vec.append_move(mut parts, move body)
+        }
+        .Percent => {
+            if sign_choice is .Some(is_neg) {
+                if is_neg { nf_push_spaced(mut parts, .MinusSign, fmt.symbols.minus) }
+                else { nf_push_spaced(mut parts, .PlusSign, fmt.symbols.plus) }
+            }
+            if fmt.symbols.percent_before {
+                nf_push_spaced(mut parts, .PercentSign, fmt.symbols.percent)
+                std.Vec.append_move(mut parts, move body)
+            } else {
+                std.Vec.append_move(mut parts, move body)
+                nf_push_spaced(mut parts, .PercentSign, fmt.symbols.percent)
+            }
+        }
+        .Currency => {
+            let code: str = fmt.currency_code.clone() ?? "USD"
+            let pcat: u8 = match plural_num {
+                .Some(pn) => fmt.plural_rules.category(pn).to_code()
+                .None => 5u8
+            }
+            let sym_text: str = if fmt.currency_display is .Name {
+                bintl.LocaleDataProvider.currency_name(fmt.lang, code, pcat) ?? nf_fallback_currency_name(code, pcat)
+            } else {
+                fmt.currency_symbol_text.clone()
+            }
+            let is_neg_sign: bool = sign_choice is .Some(true)
+            let is_pos_sign: bool = sign_choice is .Some(false)
+
+            if fmt.currency_display is .Name {
+                if is_neg_sign {
+                    nf_push_spaced(mut parts, .MinusSign, fmt.symbols.minus)
+                } else if is_pos_sign {
+                    nf_push_spaced(mut parts, .PlusSign, fmt.symbols.plus)
+                }
+                std.Vec.append_move(mut parts, move body)
+                nf_push_part(mut parts, .Literal, " ")
+                nf_push_part(mut parts, .Currency, sym_text)
+            } else if is_neg_sign && fmt.currency_sign is .Accounting {
+                let acct_pat: str = bintl.LocaleDataProvider.currency_accounting_pattern(fmt.lang)
+                    ?? nf_fallback_accounting_pattern(fmt.lang, fmt.symbols.currency_neg_pattern)
+                let needs_nbsp: bool = if nf_last_scalar(sym_text) is .Some(cp) { nf_spaced_from_digits(cp) } else { false }
+                if acct_pat.contains("(") {
+                    nf_apply_currency_pattern(mut parts, acct_pat, sym_text, move body, needs_nbsp)
+                } else {
+                    // Accounting pattern for this locale uses standard minus sign (e.g. de-DE).
+                    nf_push_spaced(mut parts, .MinusSign, fmt.symbols.minus)
+                    let pos_pat: str = fmt.symbols.currency_pattern.clone()
+                    nf_apply_currency_pattern(mut parts, pos_pat, sym_text, move body, needs_nbsp)
+                }
+            } else {
+                let spaced_after_sym: bool = if nf_last_scalar(sym_text) is .Some(cp) { nf_spaced_from_digits(cp) } else { false }
+                let spaced_before_sym: bool = if nf_first_scalar(sym_text) is .Some(cp) { nf_spaced_from_digits(cp) } else { false }
+                if is_neg_sign {
+                    nf_push_spaced(mut parts, .MinusSign, fmt.symbols.minus)
+                } else if is_pos_sign {
+                    nf_push_spaced(mut parts, .PlusSign, fmt.symbols.plus)
+                }
+                if fmt.symbols.currency_before {
+                    nf_push_part(mut parts, .Literal, fmt.symbols.currency_mark)
+                    nf_push_part(mut parts, .Currency, sym_text)
+                    let sp: str = if fmt.symbols.currency_space.is_empty() && spaced_after_sym {
+                        "\u{00a0}"
+                    } else {
+                        fmt.symbols.currency_space.clone()
+                    }
+                    nf_push_part(mut parts, .Literal, sp)
+                    std.Vec.append_move(mut parts, move body)
+                } else {
+                    std.Vec.append_move(mut parts, move body)
+                    let sp: str = if fmt.symbols.currency_space.is_empty() && spaced_before_sym {
+                        "\u{00a0}"
+                    } else if fmt.symbols.currency_space.is_empty() {
+                        "\u{00a0}"
+                    } else {
+                        fmt.symbols.currency_space.clone()
+                    }
+                    nf_push_part(mut parts, .Literal, sp)
+                    nf_push_part(mut parts, .Currency, sym_text)
+                }
+            }
+        }
+        .Unit => {
+            let uid: str = fmt.unit_id.clone() ?? ""
+            if uid == "percent" && !(fmt.unit_display is .Long) {
+                if sign_choice is .Some(is_neg) {
+                    if is_neg { nf_push_spaced(mut parts, .MinusSign, fmt.symbols.minus) }
+                    else { nf_push_spaced(mut parts, .PlusSign, fmt.symbols.plus) }
+                }
+                if fmt.symbols.percent_before {
+                    nf_push_unit_text(mut parts, fmt.symbols.percent)
+                    std.Vec.append_move(mut parts, move body)
+                } else {
+                    std.Vec.append_move(mut parts, move body)
+                    nf_push_unit_text(mut parts, fmt.symbols.percent)
+                }
+            } else {
+                let pcat: u8 = match plural_num {
+                    .Some(pn) => fmt.plural_rules.category(pn).to_code()
+                    .None => 5u8
+                }
+                let pat: str = nf_lookup_unit_pattern(
+                    fmt.lang,
+                    fmt.territory,
+                    uid,
+                    nf_unit_display_code(fmt.unit_display),
+                    pcat,
+                ) ?? "{n}"
+                let (before, after): (str, str) = nf_split_placeholder(pat)
+                if !before.is_empty() { nf_push_unit_text(mut parts, before) }
+                if sign_choice is .Some(is_neg) {
+                    if is_neg { nf_push_spaced(mut parts, .MinusSign, fmt.symbols.minus) }
+                    else { nf_push_spaced(mut parts, .PlusSign, fmt.symbols.plus) }
+                }
+                std.Vec.append_move(mut parts, move body)
+                if !after.is_empty() { nf_push_unit_text(mut parts, after) }
+            }
+        }
+    }
+
+    translate_parts_digits(mut parts, fmt.symbols.numbering)
+    (parts, plural_num)
+}
+
+/// Formats `value` into structured ECMA-402 `FormatPart`s.
+pub fn EcmaNumberFormat.format_to_parts(
+    fmt: EcmaNumberFormat,
+    value: DecimalValue,
+) -> Vec<FormatPart> needs { bintl.LocaleDataProvider } {
+    fmt.format_to_parts_with_plural_number(value).0
+}
+
+/// Formats `value` into a localized string (derived directly from `format_to_parts`).
+pub fn EcmaNumberFormat.format(
+    fmt: EcmaNumberFormat,
+    value: DecimalValue,
+) -> str needs { bintl.LocaleDataProvider } {
+    parts_to_str(fmt.format_to_parts(value))
+}
+
+/// Convenience wrapper formatting an `f64`.
+pub fn EcmaNumberFormat.format_f64(fmt: EcmaNumberFormat, x: f64) -> str needs { bintl.LocaleDataProvider } {
+    fmt.format(DecimalValue.from_f64(x))
+}
+
+/// Convenience wrapper formatting an `f64` to parts.
+pub fn EcmaNumberFormat.format_to_parts_f64(fmt: EcmaNumberFormat, x: f64) -> Vec<FormatPart> needs { bintl.LocaleDataProvider } {
+    fmt.format_to_parts(DecimalValue.from_f64(x))
+}
+
+/// Convenience wrapper formatting an `i64`.
+pub fn EcmaNumberFormat.format_i64(fmt: EcmaNumberFormat, x: i64) -> str needs { bintl.LocaleDataProvider } {
+    fmt.format(DecimalValue.from_i64(x))
+}
+
+/// Convenience wrapper formatting an exact decimal or BigInt string.
+pub fn EcmaNumberFormat.format_str(fmt: EcmaNumberFormat, text: str) -> str needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    fmt.format(DecimalValue.parse(text)?)
+}
+
+priv fn nf_approximately_sign(lang: str) -> str {
+    match lang {
+        "ja" | "zh" | "ko" => "約"
+        _ => "~"
+    }
+}
+
+priv fn nf_parts_equal(a: [FormatPart], b: [FormatPart]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        if a[i].kind != b[i].kind || a[i].value != b[i].value {
+            return false
+        }
+    }
+    true
+}
+
+priv fn nf_needs_spaced_range_dash(start: [FormatPart], end: [FormatPart]) -> bool {
+    // Plain positive decimals use `–` (`3–5`); currencies, units, signs, or spaces use ` – `.
+    for p in start {
+        if p.kind is .Currency | .Unit | .MinusSign | .PlusSign | .Compact | .PercentSign | .Literal {
+            return true
+        }
+    }
+    for p in end {
+        if p.kind is .Currency | .Unit | .MinusSign | .PlusSign | .Compact | .PercentSign | .Literal {
+            return true
+        }
+    }
+    false
+}
+
+/// Formats a numeric range into `FormatPart`s tagged with `RangeSource` (`Shared`, `StartRange`, `EndRange`).
+/// Collapses equal post-rounding endpoints with `PartKind.ApproximatelySign` (`~` / locale sign).
+pub fn EcmaNumberFormat.format_range_to_parts(
+    fmt: EcmaNumberFormat,
+    start: DecimalValue,
+    end: DecimalValue,
+) -> Vec<FormatPart> needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    if start is .Nan || end is .Nan {
+        fail .InvalidNumber("NaN is not valid in formatRange")
+    }
+    let start_parts: Vec<FormatPart> = fmt.format_to_parts(start)
+    let end_parts: Vec<FormatPart> = fmt.format_to_parts(end)
+
+    if nf_parts_equal(start_parts, end_parts) {
+        let out: Vec<FormatPart> = Vec.with_capacity<FormatPart>(start_parts.len() + 1u64)
+        out.push(FormatPart.with_source(.ApproximatelySign, nf_approximately_sign(fmt.lang), .Shared))
+        for p in move start_parts {
+            out.push(FormatPart {
+                kind: p.kind
+                value: p.value
+                unit: p.unit
+                source: .Some(.Shared)
+            })
+        }
+        return out
+    }
+
+    let sep: str = if nf_needs_spaced_range_dash(start_parts, end_parts) {
+        " – "
+    } else {
+        "–"
+    }
+    let out: Vec<FormatPart> = Vec.with_capacity<FormatPart>(start_parts.len() + end_parts.len() + 1u64)
+    for p in move start_parts {
+        out.push(FormatPart {
+            kind: p.kind
+            value: p.value
+            unit: p.unit
+            source: .Some(.StartRange)
+        })
+    }
+    out.push(FormatPart.with_source(.Literal, sep, .Shared))
+    for p in move end_parts {
+        out.push(FormatPart {
+            kind: p.kind
+            value: p.value
+            unit: p.unit
+            source: .Some(.EndRange)
+        })
+    }
+    out
+}
+
+/// Formats a numeric range into a single string (derived directly from `format_range_to_parts`).
+pub fn EcmaNumberFormat.format_range(
+    fmt: EcmaNumberFormat,
+    start: DecimalValue,
+    end: DecimalValue,
+) -> str needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    parts_to_str(fmt.format_range_to_parts(start, end)?)
+}
+
+/// Convenience wrapper formatting an `f64` range to string.
+pub fn EcmaNumberFormat.format_range_f64(
+    fmt: EcmaNumberFormat,
+    start: f64,
+    end: f64,
+) -> str needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    fmt.format_range(DecimalValue.from_f64(start), DecimalValue.from_f64(end))?
+}
+
+/// Convenience wrapper formatting an `f64` range to parts.
+pub fn EcmaNumberFormat.format_range_to_parts_f64(
+    fmt: EcmaNumberFormat,
+    start: f64,
+    end: f64,
+) -> Vec<FormatPart> needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    fmt.format_range_to_parts(DecimalValue.from_f64(start), DecimalValue.from_f64(end))?
+}

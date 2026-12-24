@@ -1,0 +1,665 @@
+namespace bintl_ecma402
+
+/// An ECMA-402 duration record holding all 10 calendar/clock/sub-second units.
+/// All non-zero fields must share the same sign (all `>= 0` or all `<= 0`).
+@derive(Eq)
+pub struct Duration {
+    pub years: i64 = 0i64
+    pub months: i64 = 0i64
+    pub weeks: i64 = 0i64
+    pub days: i64 = 0i64
+    pub hours: i64 = 0i64
+    pub minutes: i64 = 0i64
+    pub seconds: i64 = 0i64
+    pub milliseconds: i64 = 0i64
+    pub microseconds: i64 = 0i64
+    pub nanoseconds: i64 = 0i64
+}
+
+/// Top-level ECMA-402 `DurationFormat` `style` option.
+@derive(Copy, Eq)
+pub enum DurationStyle {
+    Long
+    Short
+    Narrow
+    Digital
+}
+
+/// Canonical ECMA-402 string name for `DurationStyle`.
+pub fn DurationStyle.as_str(s: DurationStyle) -> str {
+    match s {
+        .Long => "long"
+        .Short => "short"
+        .Narrow => "narrow"
+        .Digital => "digital"
+    }
+}
+
+/// Parses an ECMA-402 `DurationFormat` `style` option string.
+pub fn DurationStyle.parse(text: str) -> DurationStyle fails { bintl.IntlError } {
+    match text {
+        "long" => .Long
+        "short" => .Short
+        "narrow" => .Narrow
+        "digital" => .Digital
+        _ => fail .InvalidOptions("`$text` is not a valid DurationFormat style")
+    }
+}
+
+/// Per-unit formatting style for `DurationFormat`.
+@derive(Copy, Eq)
+pub enum DurationUnitStyle {
+    Long
+    Short
+    Narrow
+    Numeric
+    TwoDigit
+}
+
+/// Canonical ECMA-402 string name for `DurationUnitStyle`.
+pub fn DurationUnitStyle.as_str(s: DurationUnitStyle) -> str {
+    match s {
+        .Long => "long"
+        .Short => "short"
+        .Narrow => "narrow"
+        .Numeric => "numeric"
+        .TwoDigit => "2-digit"
+    }
+}
+
+/// Parses an ECMA-402 `DurationFormat` per-unit style option string.
+pub fn DurationUnitStyle.parse(text: str) -> DurationUnitStyle fails { bintl.IntlError } {
+    match text {
+        "long" => .Long
+        "short" => .Short
+        "narrow" => .Narrow
+        "numeric" => .Numeric
+        "2-digit" => .TwoDigit
+        _ => fail .InvalidOptions("`$text` is not a valid DurationFormat unit style")
+    }
+}
+
+/// Per-unit zero-display policy for `DurationFormat`.
+@derive(Copy, Eq)
+pub enum DurationUnitDisplay {
+    Auto
+    Always
+}
+
+/// Canonical ECMA-402 string name for `DurationUnitDisplay`.
+pub fn DurationUnitDisplay.as_str(d: DurationUnitDisplay) -> str {
+    match d {
+        .Auto => "auto"
+        .Always => "always"
+    }
+}
+
+/// Parses an ECMA-402 `DurationFormat` per-unit display option string.
+pub fn DurationUnitDisplay.parse(text: str) -> DurationUnitDisplay fails { bintl.IntlError } {
+    match text {
+        "auto" => .Auto
+        "always" => .Always
+        _ => fail .InvalidOptions("`$text` is not a valid DurationFormat unit display")
+    }
+}
+
+/// Complete ECMA-402 `Intl.DurationFormat` options across all 10 units.
+@derive(Eq)
+pub struct DurationFormatOptions {
+    pub style: DurationStyle = .Short
+    pub years: Option<DurationUnitStyle> = .None
+    pub years_display: Option<DurationUnitDisplay> = .None
+    pub months: Option<DurationUnitStyle> = .None
+    pub months_display: Option<DurationUnitDisplay> = .None
+    pub weeks: Option<DurationUnitStyle> = .None
+    pub weeks_display: Option<DurationUnitDisplay> = .None
+    pub days: Option<DurationUnitStyle> = .None
+    pub days_display: Option<DurationUnitDisplay> = .None
+    pub hours: Option<DurationUnitStyle> = .None
+    pub hours_display: Option<DurationUnitDisplay> = .None
+    pub minutes: Option<DurationUnitStyle> = .None
+    pub minutes_display: Option<DurationUnitDisplay> = .None
+    pub seconds: Option<DurationUnitStyle> = .None
+    pub seconds_display: Option<DurationUnitDisplay> = .None
+    pub milliseconds: Option<DurationUnitStyle> = .None
+    pub milliseconds_display: Option<DurationUnitDisplay> = .None
+    pub microseconds: Option<DurationUnitStyle> = .None
+    pub microseconds_display: Option<DurationUnitDisplay> = .None
+    pub nanoseconds: Option<DurationUnitStyle> = .None
+    pub nanoseconds_display: Option<DurationUnitDisplay> = .None
+    pub fractional_digits: Option<u8> = .None
+    pub numbering_system: Option<str> = .None
+}
+
+/// Default `DurationFormatOptions` (`short`).
+pub fn DurationFormatOptions.default() -> DurationFormatOptions {
+    DurationFormatOptions {}
+}
+
+/// Resolved options returned by `EcmaDurationFormat.resolved_options`.
+@derive(Eq)
+pub struct ResolvedDurationFormatOptions {
+    pub locale: str
+    pub numbering_system: str
+    pub style: DurationStyle
+    pub years: DurationUnitStyle
+    pub years_display: DurationUnitDisplay
+    pub months: DurationUnitStyle
+    pub months_display: DurationUnitDisplay
+    pub weeks: DurationUnitStyle
+    pub weeks_display: DurationUnitDisplay
+    pub days: DurationUnitStyle
+    pub days_display: DurationUnitDisplay
+    pub hours: DurationUnitStyle
+    pub hours_display: DurationUnitDisplay
+    pub minutes: DurationUnitStyle
+    pub minutes_display: DurationUnitDisplay
+    pub seconds: DurationUnitStyle
+    pub seconds_display: DurationUnitDisplay
+    pub milliseconds: DurationUnitStyle
+    pub milliseconds_display: DurationUnitDisplay
+    pub microseconds: DurationUnitStyle
+    pub microseconds_display: DurationUnitDisplay
+    pub nanoseconds: DurationUnitStyle
+    pub nanoseconds_display: DurationUnitDisplay
+    pub fractional_digits: Option<u8>
+}
+
+/// Full ECMA-402 `Intl.DurationFormat` engine.
+pub struct EcmaDurationFormat {
+    priv locale: bintl.Locale
+    priv locale_tag: str
+    priv numbering_system: str
+    priv style: DurationStyle
+    priv years: DurationUnitStyle
+    priv years_display: DurationUnitDisplay
+    priv months: DurationUnitStyle
+    priv months_display: DurationUnitDisplay
+    priv weeks: DurationUnitStyle
+    priv weeks_display: DurationUnitDisplay
+    priv days: DurationUnitStyle
+    priv days_display: DurationUnitDisplay
+    priv hours: DurationUnitStyle
+    priv hours_display: DurationUnitDisplay
+    priv minutes: DurationUnitStyle
+    priv minutes_display: DurationUnitDisplay
+    priv seconds: DurationUnitStyle
+    priv seconds_display: DurationUnitDisplay
+    priv milliseconds: DurationUnitStyle
+    priv milliseconds_display: DurationUnitDisplay
+    priv microseconds: DurationUnitStyle
+    priv microseconds_display: DurationUnitDisplay
+    priv nanoseconds: DurationUnitStyle
+    priv nanoseconds_display: DurationUnitDisplay
+    priv fractional_digits: Option<u8>
+    priv list_fmt: EcmaListFormat
+    priv time_separator: str
+}
+
+priv fn df_base_unit_style(s: DurationStyle) -> DurationUnitStyle {
+    match s {
+        .Long => .Long
+        .Short | .Digital => .Short
+        .Narrow => .Narrow
+    }
+}
+
+priv fn df_is_digital_unit(s: DurationUnitStyle) -> bool {
+    s is .Numeric | .TwoDigit
+}
+
+priv fn df_validate_date_unit_style(unit: str, opt: Option<DurationUnitStyle>, base: DurationStyle) -> DurationUnitStyle fails { bintl.IntlError } {
+    match opt {
+        .Some(st) => {
+            if st is .Numeric | .TwoDigit {
+                fail .InvalidOptions("`$unit` cannot use numeric or 2-digit style")
+            }
+            st
+        }
+        .None => df_base_unit_style(base)
+    }
+}
+
+priv fn df_validate_subsecond_style(unit: str, opt: Option<DurationUnitStyle>, base: DurationStyle, prev_numeric: bool) -> DurationUnitStyle fails { bintl.IntlError } {
+    match opt {
+        .Some(st) => {
+            if st is .TwoDigit {
+                fail .InvalidOptions("`$unit` cannot use 2-digit style")
+            }
+            if prev_numeric && !(st is .Numeric) {
+                fail .InvalidOptions("`$unit` must be numeric when previous sub-second unit is numeric")
+            }
+            st
+        }
+        .None => if prev_numeric || base is .Digital { .Numeric } else { df_base_unit_style(base) }
+    }
+}
+
+priv fn df_to_unit_display(s: DurationUnitStyle) -> bintl.UnitDisplay {
+    match s {
+        .Long => .Long
+        .Narrow => .Narrow
+        _ => .Short
+    }
+}
+
+priv fn df_time_separator(lang: str) -> str {
+    match lang {
+        "fi" => "."
+        _ => ":"
+    }
+}
+
+/// Creates a validated ECMA-402 `EcmaDurationFormat` for `locale` and `options`.
+pub fn EcmaDurationFormat.new(
+    locale: bintl.Locale,
+    options: DurationFormatOptions,
+) -> EcmaDurationFormat needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    if options.fractional_digits is .Some(fd) {
+        if fd > 9u8 {
+            fail .InvalidOptions("fractionalDigits must be in 0..=9")
+        }
+    }
+
+    let years: DurationUnitStyle = df_validate_date_unit_style("years", options.years, options.style)?
+    let years_display: DurationUnitDisplay = options.years_display ?? .Auto
+    let months: DurationUnitStyle = df_validate_date_unit_style("months", options.months, options.style)?
+    let months_display: DurationUnitDisplay = options.months_display ?? .Auto
+    let weeks: DurationUnitStyle = df_validate_date_unit_style("weeks", options.weeks, options.style)?
+    let weeks_display: DurationUnitDisplay = options.weeks_display ?? .Auto
+    let days: DurationUnitStyle = df_validate_date_unit_style("days", options.days, options.style)?
+    let days_display: DurationUnitDisplay = options.days_display ?? .Auto
+
+    let hours: DurationUnitStyle = match options.hours {
+        .Some(st) => st
+        .None => if options.style is .Digital { .Numeric } else { df_base_unit_style(options.style) }
+    }
+    let hours_display: DurationUnitDisplay = options.hours_display ?? (if options.style is .Digital { .Always } else { .Auto })
+
+    let hours_dig: bool = df_is_digital_unit(hours)
+    let minutes: DurationUnitStyle = match options.minutes {
+        .Some(st) => {
+            if hours_dig && !df_is_digital_unit(st) {
+                fail .InvalidOptions("minutes must be numeric or 2-digit when hours is numeric or 2-digit")
+            }
+            st
+        }
+        .None => if hours_dig { .TwoDigit } else { df_base_unit_style(options.style) }
+    }
+    let minutes_display: DurationUnitDisplay = options.minutes_display ?? (if options.style is .Digital || hours_dig { .Always } else { .Auto })
+
+    let mins_dig: bool = df_is_digital_unit(minutes)
+    let seconds: DurationUnitStyle = match options.seconds {
+        .Some(st) => {
+            if mins_dig && !df_is_digital_unit(st) {
+                fail .InvalidOptions("seconds must be numeric or 2-digit when minutes is numeric or 2-digit")
+            }
+            st
+        }
+        .None => if mins_dig { .TwoDigit } else { df_base_unit_style(options.style) }
+    }
+    let seconds_display: DurationUnitDisplay = options.seconds_display ?? (if options.style is .Digital || mins_dig { .Always } else { .Auto })
+
+    let milliseconds: DurationUnitStyle = df_validate_subsecond_style("milliseconds", options.milliseconds, options.style, false)?
+    let milliseconds_display: DurationUnitDisplay = options.milliseconds_display ?? .Auto
+
+    let ms_num: bool = milliseconds is .Numeric
+    let microseconds: DurationUnitStyle = df_validate_subsecond_style("microseconds", options.microseconds, options.style, ms_num)?
+    let microseconds_display: DurationUnitDisplay = options.microseconds_display ?? .Auto
+
+    let us_num: bool = microseconds is .Numeric
+    let nanoseconds: DurationUnitStyle = df_validate_subsecond_style("nanoseconds", options.nanoseconds, options.style, us_num)?
+    let nanoseconds_display: DurationUnitDisplay = options.nanoseconds_display ?? .Auto
+
+    let syms: ResolvedNumberSymbols = resolve_number_symbols(locale, options.numbering_system)
+    let list_style: bintl.ListStyle = match options.style {
+        .Long => .Long
+        .Short | .Digital => .Short
+        .Narrow => .Narrow
+    }
+    let list_fmt: EcmaListFormat = EcmaListFormat.new(locale, EcmaListOptions { list_type: .Unit, style: list_style })
+
+    EcmaDurationFormat {
+        locale: locale.clone()
+        locale_tag: locale.base_tag()
+        numbering_system: syms.numbering.name
+        style: options.style
+        years: years
+        years_display: years_display
+        months: months
+        months_display: months_display
+        weeks: weeks
+        weeks_display: weeks_display
+        days: days
+        days_display: days_display
+        hours: hours
+        hours_display: hours_display
+        minutes: minutes
+        minutes_display: minutes_display
+        seconds: seconds
+        seconds_display: seconds_display
+        milliseconds: milliseconds
+        milliseconds_display: milliseconds_display
+        microseconds: microseconds
+        microseconds_display: microseconds_display
+        nanoseconds: nanoseconds
+        nanoseconds_display: nanoseconds_display
+        fractional_digits: options.fractional_digits
+        list_fmt: list_fmt
+        time_separator: df_time_separator(locale.language)
+    }
+}
+
+/// Returns the resolved options of this `EcmaDurationFormat`.
+pub fn EcmaDurationFormat.resolved_options(fmt: EcmaDurationFormat) -> ResolvedDurationFormatOptions {
+    ResolvedDurationFormatOptions {
+        locale: fmt.locale_tag.clone()
+        numbering_system: fmt.numbering_system.clone()
+        style: fmt.style
+        years: fmt.years
+        years_display: fmt.years_display
+        months: fmt.months
+        months_display: fmt.months_display
+        weeks: fmt.weeks
+        weeks_display: fmt.weeks_display
+        days: fmt.days
+        days_display: fmt.days_display
+        hours: fmt.hours
+        hours_display: fmt.hours_display
+        minutes: fmt.minutes
+        minutes_display: fmt.minutes_display
+        seconds: fmt.seconds
+        seconds_display: fmt.seconds_display
+        milliseconds: fmt.milliseconds
+        milliseconds_display: fmt.milliseconds_display
+        microseconds: fmt.microseconds
+        microseconds_display: fmt.microseconds_display
+        nanoseconds: fmt.nanoseconds
+        nanoseconds_display: fmt.nanoseconds_display
+        fractional_digits: fmt.fractional_digits
+    }
+}
+
+/// Validates that all non-zero fields of `d` share the same sign, returning true if negative.
+priv fn df_validate_duration(d: Duration) -> bool fails { bintl.IntlError } {
+    let vals: [i64; 10] = [
+        d.years, d.months, d.weeks, d.days, d.hours,
+        d.minutes, d.seconds, d.milliseconds, d.microseconds, d.nanoseconds,
+    ]
+    let has_pos: bool = false
+    let has_neg: bool = false
+    for v in vals {
+        if v > 0i64 { has_pos = true }
+        if v < 0i64 { has_neg = true }
+    }
+    if has_pos && has_neg {
+        fail .InvalidOptions("Duration fields cannot mix positive and negative signs")
+    }
+    has_neg
+}
+
+priv fn df_abs_u64(v: i64) -> u64 {
+    if v == std.i64.MIN {
+        9223372036854775808u64
+    } else if v < 0i64 {
+        (-v).to_u64()
+    } else {
+        v.to_u64()
+    }
+}
+
+/// Computes an exact `DecimalValue` for `base + sub1 * 10^-3 + sub2 * 10^-6 + sub3 * 10^-9`
+/// (all unsigned magnitudes) with sign `negative`.
+priv fn df_combine_fractional_decimal(negative: bool, base: u64, sub1: u64, sub2: u64, sub3: u64) -> DecimalValue {
+    // Accumulate exact sub-parts in base 10^9 so even large sub1/sub2/sub3 carry cleanly into `base`.
+    let carry_us: u64 = sub3 / 1000u64
+    let rem_ns: u64 = sub3 % 1000u64
+    let tot_us: u64 = sub2 + carry_us
+    let carry_ms: u64 = tot_us / 1000u64
+    let rem_us: u64 = tot_us % 1000u64
+    let tot_ms: u64 = sub1 + carry_ms
+    let carry_base: u64 = tot_ms / 1000u64
+    let rem_ms: u64 = tot_ms % 1000u64
+    let tot_base: u64 = base + carry_base
+
+    let frac_u64: u64 = rem_ms * 1_000_000u64 + rem_us * 1_000u64 + rem_ns
+    let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32u64)
+    if negative { raw.push_byte('-') }
+    raw.push_u64(tot_base)
+    if frac_u64 > 0u64 {
+        raw.push_byte('.')
+        let div: u64 = 100_000_000u64
+        for _ in 0u64..9u64 {
+            let dig: u8 = ((frac_u64 / div) % 10u64).to_u8()
+            raw.push_byte('0' + dig)
+            div /= 10u64
+        }
+    }
+    let s: str = raw.to_str() catch { std.Malformed { .. } => "0" }
+    DecimalValue.parse(s) ?? DecimalValue.from_u64(0u64)
+}
+
+/// Formats one unit value into tagged `FormatPart`s (`unit: .Some(unit_name)` on every part).
+priv fn df_format_one_unit(
+    fmt: EcmaDurationFormat,
+    unit_name: str,
+    val: DecimalValue,
+    unit_style: DurationUnitStyle,
+    min_frac: u8,
+    max_frac: u8,
+) -> Vec<FormatPart> needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    let is_dig: bool = df_is_digital_unit(unit_style)
+    let opts: EcmaNumberOptions = EcmaNumberOptions {
+        style: if is_dig { .Decimal } else { .Unit }
+        unit: if is_dig { .None } else { .Some(unit_name.clone()) }
+        unit_display: df_to_unit_display(unit_style)
+        use_grouping: .Some(if is_dig { .False } else { .Auto })
+        minimum_integer_digits: if unit_style is .TwoDigit { 2u8 } else { 1u8 }
+        minimum_fraction_digits: .Some(min_frac)
+        maximum_fraction_digits: .Some(max_frac)
+        rounding_mode: .Trunc
+        numbering_system: .Some(fmt.numbering_system.clone())
+    }
+    let nf: EcmaNumberFormat = EcmaNumberFormat.new(fmt.locale, opts)?
+    let raw_parts: Vec<FormatPart> = nf.format_to_parts(val)
+    let out: Vec<FormatPart> = Vec.with_capacity<FormatPart>(raw_parts.len())
+    for p in move raw_parts {
+        out.push(FormatPart {
+            kind: p.kind
+            value: p.value
+            unit: .Some(unit_name.clone())
+            source: .None
+        })
+    }
+    out
+}
+
+/// Formats `duration` into structured ECMA-402 `FormatPart`s.
+pub fn EcmaDurationFormat.format_to_parts(
+    fmt: EcmaDurationFormat,
+    duration: Duration,
+) -> Vec<FormatPart> needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    let is_neg: bool = df_validate_duration(duration)?
+    let sign_shown: bool = false
+
+    let groups: Vec<Vec<FormatPart>> = []
+    let digital_group: Vec<FormatPart> = []
+
+    // Helper for the 4 calendar units: years, months, weeks, days.
+    let cal_names: [str; 4] = ["year", "month", "week", "day"]
+    let cal_vals: [i64; 4] = [duration.years, duration.months, duration.weeks, duration.days]
+    let cal_styles: [DurationUnitStyle; 4] = [fmt.years, fmt.months, fmt.weeks, fmt.days]
+    let cal_disps: [DurationUnitDisplay; 4] = [fmt.years_display, fmt.months_display, fmt.weeks_display, fmt.days_display]
+
+    for idx in 0u64..4u64 {
+        let v: i64 = cal_vals[idx]
+        if v == 0i64 && cal_disps[idx] is .Auto { continue }
+        let neg_here: bool = is_neg && !sign_shown
+        sign_shown = true
+        let dv: DecimalValue = df_combine_fractional_decimal(neg_here, df_abs_u64(v), 0u64, 0u64, 0u64)
+        let pts: Vec<FormatPart> = df_format_one_unit(fmt, cal_names[idx], dv, cal_styles[idx], 0u8, 0u8)?
+        groups.push(pts)
+    }
+
+    // Determine whether sub-seconds fold into seconds / milliseconds / microseconds.
+    let fold_ms_into_sec: bool = fmt.milliseconds is .Numeric
+    let fold_us_into_ms: bool = !fold_ms_into_sec && fmt.microseconds is .Numeric
+    let fold_ns_into_us: bool = !fold_ms_into_sec && !fold_us_into_ms && fmt.nanoseconds is .Numeric
+
+    let subsec_nonzero: bool = duration.milliseconds != 0i64 || duration.microseconds != 0i64 || duration.nanoseconds != 0i64
+    let frac_min: u8 = fmt.fractional_digits ?? 0u8
+    let frac_max: u8 = fmt.fractional_digits ?? 9u8
+
+    // Hours
+    let show_hours: bool = duration.hours != 0i64 || fmt.hours_display is .Always
+    if show_hours {
+        let neg_here: bool = is_neg && !sign_shown
+        sign_shown = true
+        let dv: DecimalValue = df_combine_fractional_decimal(neg_here, df_abs_u64(duration.hours), 0u64, 0u64, 0u64)
+        let pts: Vec<FormatPart> = df_format_one_unit(fmt, "hour", dv, fmt.hours, 0u8, 0u8)?
+        if df_is_digital_unit(fmt.hours) {
+            std.Vec.append_move(mut digital_group, move pts)
+        } else {
+            groups.push(move pts)
+        }
+    }
+
+    // Minutes
+    let show_minutes: bool = duration.minutes != 0i64
+        || fmt.minutes_display is .Always
+        || (show_hours && df_is_digital_unit(fmt.hours) && (duration.seconds != 0i64 || fmt.seconds_display is .Always || (fold_ms_into_sec && subsec_nonzero)))
+    if show_minutes {
+        let neg_here: bool = is_neg && !sign_shown
+        sign_shown = true
+        let min_style: DurationUnitStyle = if df_is_digital_unit(fmt.minutes) && !show_hours && fmt.minutes is .TwoDigit && fmt.hours_display is .Auto {
+            .Numeric
+        } else {
+            fmt.minutes
+        }
+        let dv: DecimalValue = df_combine_fractional_decimal(neg_here, df_abs_u64(duration.minutes), 0u64, 0u64, 0u64)
+        let pts: Vec<FormatPart> = df_format_one_unit(fmt, "minute", dv, min_style, 0u8, 0u8)?
+        if df_is_digital_unit(fmt.minutes) {
+            if !digital_group.is_empty() {
+                digital_group.push(FormatPart.literal(fmt.time_separator))
+            }
+            std.Vec.append_move(mut digital_group, move pts)
+        } else {
+            if !digital_group.is_empty() {
+                groups.push(move digital_group)
+                digital_group = []
+            }
+            groups.push(move pts)
+        }
+    }
+
+    // Seconds (possibly carrying fractional ms/us/ns)
+    let show_seconds: bool = duration.seconds != 0i64
+        || fmt.seconds_display is .Always
+        || (fold_ms_into_sec && subsec_nonzero)
+    if show_seconds {
+        let neg_here: bool = is_neg && !sign_shown
+        sign_shown = true
+        let dv: DecimalValue = if fold_ms_into_sec {
+            df_combine_fractional_decimal(
+                neg_here,
+                df_abs_u64(duration.seconds),
+                df_abs_u64(duration.milliseconds),
+                df_abs_u64(duration.microseconds),
+                df_abs_u64(duration.nanoseconds),
+            )
+        } else {
+            df_combine_fractional_decimal(neg_here, df_abs_u64(duration.seconds), 0u64, 0u64, 0u64)
+        }
+        let f_min: u8 = if fold_ms_into_sec { frac_min } else { 0u8 }
+        let f_max: u8 = if fold_ms_into_sec { frac_max } else { 0u8 }
+        let pts: Vec<FormatPart> = df_format_one_unit(fmt, "second", dv, fmt.seconds, f_min, f_max)?
+        if df_is_digital_unit(fmt.seconds) {
+            if !digital_group.is_empty() {
+                digital_group.push(FormatPart.literal(fmt.time_separator))
+            }
+            std.Vec.append_move(mut digital_group, move pts)
+        } else {
+            if !digital_group.is_empty() {
+                groups.push(move digital_group)
+                digital_group = []
+            }
+            groups.push(move pts)
+        }
+    }
+
+    if !digital_group.is_empty() {
+        groups.push(move digital_group)
+    }
+
+    // Milliseconds (when not folded into seconds)
+    if !fold_ms_into_sec {
+        let show_ms: bool = duration.milliseconds != 0i64
+            || fmt.milliseconds_display is .Always
+            || (fold_us_into_ms && (duration.microseconds != 0i64 || duration.nanoseconds != 0i64))
+        if show_ms {
+            let neg_here: bool = is_neg && !sign_shown
+            sign_shown = true
+            let dv: DecimalValue = if fold_us_into_ms {
+                df_combine_fractional_decimal(
+                    neg_here,
+                    df_abs_u64(duration.milliseconds),
+                    df_abs_u64(duration.microseconds),
+                    df_abs_u64(duration.nanoseconds),
+                    0u64,
+                )
+            } else {
+                df_combine_fractional_decimal(neg_here, df_abs_u64(duration.milliseconds), 0u64, 0u64, 0u64)
+            }
+            let f_min: u8 = if fold_us_into_ms { frac_min } else { 0u8 }
+            let f_max: u8 = if fold_us_into_ms { frac_max } else { 0u8 }
+            let pts: Vec<FormatPart> = df_format_one_unit(fmt, "millisecond", dv, fmt.milliseconds, f_min, f_max)?
+            groups.push(pts)
+        }
+
+        if !fold_us_into_ms {
+            let show_us: bool = duration.microseconds != 0i64
+                || fmt.microseconds_display is .Always
+                || (fold_ns_into_us && duration.nanoseconds != 0i64)
+            if show_us {
+                let neg_here: bool = is_neg && !sign_shown
+                sign_shown = true
+                let dv: DecimalValue = if fold_ns_into_us {
+                    df_combine_fractional_decimal(
+                        neg_here,
+                        df_abs_u64(duration.microseconds),
+                        df_abs_u64(duration.nanoseconds),
+                        0u64,
+                        0u64,
+                    )
+                } else {
+                    df_combine_fractional_decimal(neg_here, df_abs_u64(duration.microseconds), 0u64, 0u64, 0u64)
+                }
+                let f_min: u8 = if fold_ns_into_us { frac_min } else { 0u8 }
+                let f_max: u8 = if fold_ns_into_us { frac_max } else { 0u8 }
+                let pts: Vec<FormatPart> = df_format_one_unit(fmt, "microsecond", dv, fmt.microseconds, f_min, f_max)?
+                groups.push(pts)
+            }
+
+            if !fold_ns_into_us {
+                let show_ns: bool = duration.nanoseconds != 0i64 || fmt.nanoseconds_display is .Always
+                if show_ns {
+                    let neg_here: bool = is_neg && !sign_shown
+                    sign_shown = true
+                    let dv: DecimalValue = df_combine_fractional_decimal(neg_here, df_abs_u64(duration.nanoseconds), 0u64, 0u64, 0u64)
+                    let pts: Vec<FormatPart> = df_format_one_unit(fmt, "nanosecond", dv, fmt.nanoseconds, 0u8, 0u8)?
+                    groups.push(pts)
+                }
+            }
+        }
+    }
+
+    fmt.list_fmt.format_part_groups(groups)
+}
+
+/// Formats `duration` into a localized string (derived directly from `format_to_parts`).
+pub fn EcmaDurationFormat.format(
+    fmt: EcmaDurationFormat,
+    duration: Duration,
+) -> str needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    parts_to_str(fmt.format_to_parts(duration)?)
+}

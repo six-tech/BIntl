@@ -1,0 +1,217 @@
+namespace bintl_ecma402
+
+/// Options for ECMA-402 `Intl.RelativeTimeFormat`.
+@derive(Eq)
+pub struct EcmaRelativeTimeOptions {
+    pub style: bintl.RelativeTimeStyle = .Long
+    pub numeric: bintl.RelativeTimeNumeric = .Always
+    pub numbering_system: Option<str> = .None
+}
+
+/// Default `EcmaRelativeTimeOptions` (`long`, `always`).
+pub fn EcmaRelativeTimeOptions.default() -> EcmaRelativeTimeOptions {
+    EcmaRelativeTimeOptions {}
+}
+
+/// Resolved options returned by `EcmaRelativeTimeFormat.resolved_options`.
+@derive(Eq)
+pub struct ResolvedRelativeTimeOptions {
+    pub locale: str
+    pub style: bintl.RelativeTimeStyle
+    pub numeric: bintl.RelativeTimeNumeric
+    pub numbering_system: str
+}
+
+/// Canonical ECMA-402 singular unit name (`"second"`..`"year"`).
+pub fn relative_unit_as_str(u: bintl.RelativeTimeUnit) -> str {
+    match u {
+        .Second => "second"
+        .Minute => "minute"
+        .Hour => "hour"
+        .Day => "day"
+        .Week => "week"
+        .Month => "month"
+        .Quarter => "quarter"
+        .Year => "year"
+    }
+}
+
+/// Parses an ECMA-402 relative time unit name (singular or plural: `"day"` or `"days"`).
+pub fn parse_relative_unit(text: str) -> bintl.RelativeTimeUnit fails { bintl.IntlError } {
+    match text {
+        "second" | "seconds" => .Second
+        "minute" | "minutes" => .Minute
+        "hour" | "hours" => .Hour
+        "day" | "days" => .Day
+        "week" | "weeks" => .Week
+        "month" | "months" => .Month
+        "quarter" | "quarters" => .Quarter
+        "year" | "years" => .Year
+        _ => fail .InvalidOptions("`$text` is not a valid RelativeTimeFormat unit")
+    }
+}
+
+/// Canonical ECMA-402 style string for `bintl.RelativeTimeStyle`.
+pub fn relative_style_as_str(s: bintl.RelativeTimeStyle) -> str {
+    match s {
+        .Long => "long"
+        .Short => "short"
+        .Narrow => "narrow"
+    }
+}
+
+/// Canonical ECMA-402 numeric string for `bintl.RelativeTimeNumeric`.
+pub fn relative_numeric_as_str(n: bintl.RelativeTimeNumeric) -> str {
+    match n {
+        .Always => "always"
+        .Auto => "auto"
+    }
+}
+
+/// Full ECMA-402 `Intl.RelativeTimeFormat` supporting `format`, `format_to_parts`
+/// (with `unit` attached to all non-literal parts), `-0` past semantics, and
+/// post-rounding plural selection.
+pub struct EcmaRelativeTimeFormat {
+    priv locale_tag: str
+    priv lang: str
+    priv style: bintl.RelativeTimeStyle
+    priv numeric: bintl.RelativeTimeNumeric
+    priv numbering_system: str
+    priv num_fmt: EcmaNumberFormat
+    priv plural_rules: bintl.PluralRules
+}
+
+priv fn rtf_unit_code(u: bintl.RelativeTimeUnit) -> u8 {
+    match u {
+        .Second => 0u8
+        .Minute => 1u8
+        .Hour => 2u8
+        .Day => 3u8
+        .Week => 4u8
+        .Month => 5u8
+        .Quarter => 6u8
+        .Year => 7u8
+    }
+}
+
+priv fn rtf_style_code(s: bintl.RelativeTimeStyle) -> u8 {
+    match s {
+        .Long => 0u8
+        .Short => 1u8
+        .Narrow => 2u8
+    }
+}
+
+priv fn rtf_split_placeholder(pattern: str) -> (str, str) {
+    if (try pattern.find("{0}")) is .Ok(pos) {
+        let before: view str = pattern[0u64..pos]
+        let after: view str = pattern[(pos + 3u64)..]
+        return (before.to_owned(), after.to_owned())
+    }
+    (pattern.clone(), "")
+}
+
+/// Creates a new `EcmaRelativeTimeFormat` for `locale` and `options`.
+pub fn EcmaRelativeTimeFormat.new(
+    locale: bintl.Locale,
+    options: EcmaRelativeTimeOptions,
+) -> EcmaRelativeTimeFormat needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    let num_opts: EcmaNumberOptions = EcmaNumberOptions {
+        style: .Decimal
+        minimum_integer_digits: 1u8
+        minimum_fraction_digits: .Some(0u8)
+        maximum_fraction_digits: .Some(3u8)
+        use_grouping: .Some(.Auto)
+        sign_display: .Auto
+        rounding_mode: .HalfExpand
+        numbering_system: options.numbering_system.clone()
+    }
+    let num_fmt: EcmaNumberFormat = EcmaNumberFormat.new(locale, num_opts)?
+    let resolved_num: ResolvedNumberFormatOptions = num_fmt.resolved_options()
+    EcmaRelativeTimeFormat {
+        locale_tag: resolved_num.locale
+        lang: locale.language.clone()
+        style: options.style
+        numeric: options.numeric
+        numbering_system: resolved_num.numbering_system
+        num_fmt: num_fmt
+        plural_rules: bintl.PluralRules.new(locale, .Cardinal)
+    }
+}
+
+/// Returns the resolved options of this `EcmaRelativeTimeFormat`.
+pub fn EcmaRelativeTimeFormat.resolved_options(fmt: EcmaRelativeTimeFormat) -> ResolvedRelativeTimeOptions {
+    ResolvedRelativeTimeOptions {
+        locale: fmt.locale_tag.clone()
+        style: fmt.style
+        numeric: fmt.numeric
+        numbering_system: fmt.numbering_system.clone()
+    }
+}
+
+/// Formats `value` in `unit` as ECMA-402 `FormatPart`s, attaching `unit: .Some(unit_str)`
+/// to every numeric part produced from the formatted value, treating `-0.0` as past under
+/// `numeric: .Always` (and `"today"`/`"now"` under `numeric: .Auto`), and selecting the
+/// plural category from the **post-rounding** formatted number.
+pub fn EcmaRelativeTimeFormat.format_to_parts(
+    fmt: EcmaRelativeTimeFormat,
+    value: f64,
+    unit: bintl.RelativeTimeUnit,
+) -> Vec<FormatPart> needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    if !std.f64.is_finite(value) {
+        fail .InvalidNumber("RelativeTimeFormat value must be finite")
+    }
+    let unit_code: u8 = rtf_unit_code(unit)
+    let style_code: u8 = rtf_style_code(fmt.style)
+
+    // ECMA-402 `numeric: "auto"`: named relative word for exact integer offsets (including `-0.0` -> `0`).
+    if fmt.numeric is .Auto && value == std.f64.trunc(value) && value >= -2.0 && value <= 2.0 {
+        let offset_i64: i64 = if value == 0.0 { 0i64 } else { value.to_i64() }
+        if bintl.LocaleDataProvider.relative_auto(fmt.lang, unit_code, style_code, offset_i64) is .Some(word) {
+            return [FormatPart.literal(word)]
+        }
+    }
+
+    // Preserve `-0.0` sign bit: negative (including `-0.0`) selects past patterns.
+    let is_neg: bool = (std.f64.to_bits(value) & std.f64.SIGN) != 0u64
+    let is_future: bool = !is_neg
+    let abs_val: f64 = std.f64.abs(value)
+    let (num_parts, plural_num_opt): (Vec<FormatPart>, Option<bintl.Number>) =
+        fmt.num_fmt.format_to_parts_with_plural_number(DecimalValue.from_f64(abs_val))
+
+    // Plural category MUST come from the post-rounding formatted number (e.g. `1.0001` -> `"1"` -> `.One`).
+    let pcat: u8 = match plural_num_opt {
+        .Some(pn) => fmt.plural_rules.category(pn).to_code()
+        .None => 5u8
+    }
+    let pattern: str = bintl.LocaleDataProvider.relative_pattern(fmt.lang, unit_code, style_code, is_future, pcat)
+    let (before, after): (str, str) = rtf_split_placeholder(pattern)
+    let unit_str: str = relative_unit_as_str(unit)
+
+    let out: Vec<FormatPart> = Vec.with_capacity<FormatPart>(num_parts.len() + 2u64)
+    if !before.is_empty() {
+        out.push(FormatPart.literal(before))
+    }
+    for p in move num_parts {
+        let tagged_unit: Option<str> = if p.kind is .Literal { .None } else { .Some(unit_str.clone()) }
+        out.push(FormatPart {
+            kind: p.kind
+            value: p.value
+            unit: tagged_unit
+            source: .None
+        })
+    }
+    if !after.is_empty() {
+        out.push(FormatPart.literal(after))
+    }
+    out
+}
+
+/// Formats `value` in `unit` into a localized string (derived directly from `format_to_parts`).
+pub fn EcmaRelativeTimeFormat.format(
+    fmt: EcmaRelativeTimeFormat,
+    value: f64,
+    unit: bintl.RelativeTimeUnit,
+) -> str needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    parts_to_str(fmt.format_to_parts(value, unit)?)
+}
