@@ -1,0 +1,165 @@
+namespace bintl_calendars
+
+/// Rata Die offset of Unix epoch 1970-01-01 (days since 0001-01-01 proleptic Gregorian + 1).
+pub const UNIX_EPOCH_RD: i64 = 719163i64
+
+priv const COPTIC_EPOCH_RD: i64 = 103605i64
+priv const ETHIOPIC_EPOCH_RD: i64 = 2796i64
+priv const ISLAMIC_CIVIL_EPOCH_RD: i64 = 227015i64
+priv const ISLAMIC_TBLA_EPOCH_RD: i64 = 227014i64
+
+/// Euclidean division `(quotient, remainder)` with `0 <= rem < b` for `b > 0`.
+pub fn cal_div_rem_euclid(a: i64, b: i64) -> (i64, i64) {
+    let q: i64 = a / b
+    let r: i64 = a % b
+    if r < 0i64 {
+        (q - 1i64, r + b)
+    } else {
+        (q, r)
+    }
+}
+
+/// Euclidean floor division `floor(a / b)` for `b > 0`.
+pub fn cal_floor_div(a: i64, b: i64) -> i64 {
+    cal_div_rem_euclid(a, b).0
+}
+
+/// Returns true if proleptic Gregorian `year` is a leap year.
+pub fn cal_is_gregorian_leap(year: i32) -> bool {
+    let y: i64 = year.to_i64()
+    (y % 4i64 == 0i64 && y % 100i64 != 0i64) || y % 400i64 == 0i64
+}
+
+/// Rata Die (1 = 0001-01-01 Gregorian) of a proleptic Gregorian date.
+pub fn cal_rd(year: i32, month: u8, day: u8) -> i64 {
+    bintl.days_from_civil(year, month, day) + UNIX_EPOCH_RD
+}
+
+/// Converts a proleptic Gregorian date to Republic of China (Minguo) `(era_year, month, day, is_broc)`.
+/// Years `>= 1912` are `Minguo` (`year - 1911`, `is_broc = false`); years `< 1912` are
+/// `B.R.O.C.` (`1912 - year`, `is_broc = true`).
+pub fn to_roc(year: i32, month: u8, day: u8) -> (i32, u8, u8, bool) {
+    if year >= 1912i32 {
+        (year - 1911i32, month, day, false)
+    } else {
+        (1912i32 - year, month, day, true)
+    }
+}
+
+/// Shared 12×30 + 5/6 epagomenal conversion for Coptic and Ethiopic calendars.
+priv fn from_coptic_like_epoch(rd: i64, epoch_rd: i64) -> (i32, u8, u8) {
+    let rel: i64 = rd - epoch_rd
+    let y: i64 = cal_floor_div(4i64 * rel + 1463i64, 1461i64)
+    let start_rd: i64 = epoch_rd + 365i64 * (y - 1i64) + cal_floor_div(y, 4i64)
+    let doy: i64 = rd - start_rd
+    let m: i64 = doy / 30i64 + 1i64
+    let d: i64 = doy % 30i64 + 1i64
+    (y.to_i32(), m.to_u8(), d.to_u8())
+}
+
+/// Converts a proleptic Gregorian date to Coptic `(year, month, day)` where `month` is `1..=13`
+/// (`13` = Nasie, 5 days in common years, 6 days in leap years where `year % 4 == 3`).
+pub fn to_coptic(year: i32, month: u8, day: u8) -> (i32, u8, u8) {
+    from_coptic_like_epoch(cal_rd(year, month, day), COPTIC_EPOCH_RD)
+}
+
+/// Converts a proleptic Gregorian date to Ethiopic `(era_year, month, day, is_amete_alem)` where
+/// `month` is `1..=13` (`13` = Pagumen, 5 or 6 days). Dates before Amete Mihret year 1 switch to
+/// Amete Alem (`era_year = y + 5500`, `is_amete_alem = true`).
+pub fn to_ethiopic(year: i32, month: u8, day: u8) -> (i32, u8, u8, bool) {
+    let (y, m, d): (i32, u8, u8) = from_coptic_like_epoch(cal_rd(year, month, day), ETHIOPIC_EPOCH_RD)
+    if y >= 1i32 {
+        (y, m, d, false)
+    } else {
+        (y + 5500i32, m, d, true)
+    }
+}
+
+/// Converts a proleptic Gregorian date to Ethiopic Amete Alem (`ethioaa`) `(year, month, day)`
+/// where `year = ethiopic_am + 5500` and `month` is `1..=13`.
+pub fn to_ethioaa(year: i32, month: u8, day: u8) -> (i32, u8, u8) {
+    let (y, m, d): (i32, u8, u8) = from_coptic_like_epoch(cal_rd(year, month, day), ETHIOPIC_EPOCH_RD)
+    (y + 5500i32, m, d)
+}
+
+/// Converts a proleptic Gregorian date to Indian National (Śaka) `(year, month, day)`.
+/// Chaitra 1 falls on March 21 in Gregorian leap years (31 days) and March 22 otherwise (30 days).
+pub fn to_indian(year: i32, month: u8, day: u8) -> (i32, u8, u8) {
+    let days: i64 = bintl.days_from_civil(year, month, day)
+    let leap: bool = cal_is_gregorian_leap(year)
+    let chaitra1: i64 = bintl.days_from_civil(year, 3u8, if leap { 21u8 } else { 22u8 })
+    let saka_year: i32 = 0i32
+    let doy: i64 = 0i64
+    let chaitra_len: i64 = 30i64
+    if days >= chaitra1 {
+        saka_year = year - 78i32
+        doy = days - chaitra1
+        chaitra_len = if leap { 31i64 } else { 30i64 }
+    } else {
+        let prev_leap: bool = cal_is_gregorian_leap(year - 1i32)
+        let prev_chaitra1: i64 = bintl.days_from_civil(year - 1i32, 3u8, if prev_leap { 21u8 } else { 22u8 })
+        saka_year = year - 79i32
+        doy = days - prev_chaitra1
+        chaitra_len = if prev_leap { 31i64 } else { 30i64 }
+    }
+    if doy < chaitra_len {
+        return (saka_year, 1u8, (doy + 1i64).to_u8())
+    }
+    let rem: i64 = doy - chaitra_len
+    if rem < 155i64 {
+        let im: i64 = 2i64 + rem / 31i64
+        let id: i64 = 1i64 + rem % 31i64
+        (saka_year, im.to_u8(), id.to_u8())
+    } else {
+        let rem2: i64 = rem - 155i64
+        let im: i64 = 7i64 + rem2 / 30i64
+        let id: i64 = 1i64 + rem2 % 30i64
+        (saka_year, im.to_u8(), id.to_u8())
+    }
+}
+
+priv fn islamic_tabular_year_start_rd(year: i64, epoch_rd: i64) -> i64 {
+    epoch_rd + (year - 1i64) * 354i64 + cal_floor_div(3i64 + 11i64 * year, 30i64)
+}
+
+priv fn from_islamic_tabular(rd: i64, epoch_rd: i64) -> (i32, u8, u8) {
+    let rel: i64 = rd - epoch_rd
+    let hy: i64 = cal_floor_div(30i64 * rel + 10646i64, 10631i64)
+    while islamic_tabular_year_start_rd(hy + 1i64, epoch_rd) <= rd {
+        hy += 1i64
+    }
+    while islamic_tabular_year_start_rd(hy, epoch_rd) > rd {
+        hy -= 1i64
+    }
+    let start_rd: i64 = islamic_tabular_year_start_rd(hy, epoch_rd)
+    let doy: i64 = rd - start_rd
+    // Months alternate 30, 29, 30, 29, ... (month 12 is 30 in leap years).
+    let pair: i64 = doy / 59i64
+    let rem: i64 = doy % 59i64
+    let hm: i64 = 0i64
+    let hd: i64 = 0i64
+    if pair >= 6i64 {
+        // Leap day 355 (month 12, day 30).
+        hm = 12i64
+        hd = 30i64
+    } else if rem < 30i64 {
+        hm = pair * 2i64 + 1i64
+        hd = rem + 1i64
+    } else {
+        hm = pair * 2i64 + 2i64
+        hd = rem - 29i64
+    }
+    (hy.to_i32(), hm.to_u8(), hd.to_u8())
+}
+
+/// Converts a proleptic Gregorian date to tabular Islamic Civil (`islamic-civil`, Friday epoch)
+/// `(year, month, day)`.
+pub fn to_islamic_civil(year: i32, month: u8, day: u8) -> (i32, u8, u8) {
+    from_islamic_tabular(cal_rd(year, month, day), ISLAMIC_CIVIL_EPOCH_RD)
+}
+
+/// Converts a proleptic Gregorian date to tabular Islamic Astronomical (`islamic-tbla`,
+/// Thursday epoch) `(year, month, day)`.
+pub fn to_islamic_tbla(year: i32, month: u8, day: u8) -> (i32, u8, u8) {
+    from_islamic_tabular(cal_rd(year, month, day), ISLAMIC_TBLA_EPOCH_RD)
+}

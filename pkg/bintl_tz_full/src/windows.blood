@@ -1,0 +1,52 @@
+namespace bintl_tz_full
+
+priv fn win_ascii_upper(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        out.push_byte(if b >= 'a' && b <= 'z' { b - 32u8 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn win_cmp_pair(row_idx: u64, win_id: str, territory: str) -> Ordering {
+    let c1: Ordering = cmp_ascii_ci(WIN_ZONE_IDS[row_idx], win_id)
+    if c1 != .Equal {
+        return c1
+    }
+    std.text.cmp(WIN_ZONE_TERRITORIES[row_idx], territory)
+}
+
+priv fn win_find_exact(win_id: str, territory: str) -> Option<str> {
+    let lo: u64 = 0u64
+    let hi: u64 = WIN_ZONE_IDS.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        match win_cmp_pair(mid, win_id, territory) {
+            .Equal => return .Some(WIN_ZONE_IANA[mid].clone())
+            .Less => lo = mid + 1u64
+            .Greater => hi = mid
+        }
+    }
+    .None
+}
+
+/// Maps a Windows time zone identifier (from `GetDynamicTimeZoneInformation` / CLDR
+/// `windowsZones.xml`) and optional ISO 3166-1 territory code (`"US"`, `"CA"`, `"DE"`, ...)
+/// to its canonical IANA time zone identifier. Falls back to territory `"001"` (world default)
+/// when `territory` is `.None` or has no territory-specific override. Pure (`needs {}`).
+pub fn windows_tz_to_iana(win_id: str, territory: Option<str>) -> Option<str> {
+    let trimmed: str = win_id.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    if territory is .Some(t) {
+        let upper: str = win_ascii_upper(t.trim())
+        if !upper.is_empty() {
+            if win_find_exact(trimmed, upper) is .Some(hit) {
+                return .Some(hit)
+            }
+        }
+    }
+    win_find_exact(trimmed, "001")
+}

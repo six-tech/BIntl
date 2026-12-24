@@ -1,4 +1,0 @@
-namespace bintl_tz_full
-
-/// Wave 0 placeholder module replaced by Wave 1 `tz-and-calendars`.
-pub fn wave0_placeholder() -> bool { true }
