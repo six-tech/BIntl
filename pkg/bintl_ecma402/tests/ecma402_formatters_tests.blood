@@ -486,13 +486,33 @@ test "fmt_datetime_skeletons_h24_zone_names_cjk_and_calendars" {
         })?
         assert ds_fmt.format(afternoon_ms)? == "Friday, October 16, 2026 at 3:04\u{202f}PM"
 
-        // CJK trailing-unit trimming (no trailing `/` on year+month).
-        let ja_ym: EcmaDateTimeFormat = fmt_make_dtf("ja-JP", EcmaDateTimeOptions {
+        // CJK numeric YMD, YM trailing-sep trim, and year-only unit suffix (matching Node 24 V8).
+        let cjk_ymd_opts: EcmaDateTimeOptions = EcmaDateTimeOptions {
+            year: .Some(.Numeric)
+            month: .Some(.Numeric)
+            day: .Some(.Numeric)
+            time_zone: .Some("UTC")
+        }
+        assert fmt_make_dtf("zh-CN", cjk_ymd_opts)?.format(afternoon_ms)? == "2026/10/16"
+        assert fmt_make_dtf("ja-JP", cjk_ymd_opts)?.format(afternoon_ms)? == "2026/10/16"
+        assert fmt_make_dtf("ko-KR", cjk_ymd_opts)?.format(afternoon_ms)? == "2026. 10. 16."
+
+        let cjk_ym_opts: EcmaDateTimeOptions = EcmaDateTimeOptions {
             year: .Some(.Numeric)
             month: .Some(.Numeric)
             time_zone: .Some("UTC")
-        })?
-        assert ja_ym.format(afternoon_ms)? == "2026/10"
+        }
+        assert fmt_make_dtf("zh-CN", cjk_ym_opts)?.format(afternoon_ms)? == "2026/10"
+        assert fmt_make_dtf("ja-JP", cjk_ym_opts)?.format(afternoon_ms)? == "2026/10"
+        assert fmt_make_dtf("ko-KR", cjk_ym_opts)?.format(afternoon_ms)? == "2026. 10."
+
+        let cjk_y_opts: EcmaDateTimeOptions = EcmaDateTimeOptions {
+            year: .Some(.Numeric)
+            time_zone: .Some("UTC")
+        }
+        assert fmt_make_dtf("zh-CN", cjk_y_opts)?.format(afternoon_ms)? == "2026年"
+        assert fmt_make_dtf("ja-JP", cjk_y_opts)?.format(afternoon_ms)? == "2026年"
+        assert fmt_make_dtf("ko-KR", cjk_y_opts)?.format(afternoon_ms)? == "2026년"
 
         // Range formatting: equal endpoints (all Shared), same-day time range, and day range.
         let dt_range_same_day: EcmaDateTimeFormat = fmt_make_dtf("en-US", EcmaDateTimeOptions {

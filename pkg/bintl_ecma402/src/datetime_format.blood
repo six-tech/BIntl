@@ -857,7 +857,7 @@ priv fn dtf_render_date_parts(
                 era_str = .None
             }
             if is_cjk {
-                if text_month || fmt.lang == "zh" || fmt.lang == "ko" {
+                if text_month || present.len() == 1u64 {
                     let unit: str = if fmt.lang == "ko" { "년 " } else { "年" }
                     dtf_push_literal(mut parts, unit)
                 } else if !is_last {
@@ -928,10 +928,8 @@ priv fn dtf_render_date_parts(
             let d_text: str = translate_digits(dtf_format_num_u8(eff_day, d_style), fmt.numbering)
             parts.push(FormatPart.new(.Day, d_text))
             if is_cjk {
-                if text_month || fmt.lang == "zh" {
-                    if text_month {
-                        dtf_push_literal(mut parts, if fmt.lang == "ko" { "일" } else { "日" })
-                    }
+                if text_month {
+                    dtf_push_literal(mut parts, if fmt.lang == "ko" { "일" } else { "日" })
                 } else if fmt.lang == "ko" {
                     dtf_push_literal(mut parts, ".")
                 }
