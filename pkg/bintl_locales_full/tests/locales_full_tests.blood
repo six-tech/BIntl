@@ -271,6 +271,8 @@ test "lf_parent_chain_and_regional_overrides" {
         assert nf_es.format(big) == "1.234.567,89"
         assert nf_mx.format(big) == "1,234,567.89"
         assert bintl.LocaleDataProvider.currency_symbol("es", "MX", "MXN", false) == "$$"
+        let cf_mx: bintl.NumberFormatter = bintl.NumberFormatter.new(es_mx, bintl.NumberOptions.currency("MXN"))?
+        assert cf_mx.format(bintl.Number.parse("1234.5")?) == "$$1,234.50"
 
         // pt-BR vs pt-PT
         let pt_br: bintl.Locale = bintl.parse_locale("pt-BR")?

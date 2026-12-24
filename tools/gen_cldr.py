@@ -526,10 +526,10 @@ function extractNumberSymbols(loc) {
   }
   const pctPat = partsToNumPattern(pctParts, '{n}', null);
 
-  // Use EUR (symbol €) so letter-currencySpacing doesn't distort the base currency pattern
-  const curPosParts = new Intl.NumberFormat(loc, { style: 'currency', currency: 'EUR' }).formatToParts(1.23);
-  const curNegParts = new Intl.NumberFormat(loc, { style: 'currency', currency: 'EUR', currencySign: 'standard' }).formatToParts(-1.23);
-  const curAccParts = new Intl.NumberFormat(loc, { style: 'currency', currency: 'EUR', currencySign: 'accounting' }).formatToParts(-1.23);
+  // Use EUR with narrowSymbol (€) so letter-currencySpacing NBSP is never baked into base patterns
+  const curPosParts = new Intl.NumberFormat(loc, { style: 'currency', currency: 'EUR', currencyDisplay: 'narrowSymbol' }).formatToParts(1.23);
+  const curNegParts = new Intl.NumberFormat(loc, { style: 'currency', currency: 'EUR', currencyDisplay: 'narrowSymbol', currencySign: 'standard' }).formatToParts(-1.23);
+  const curAccParts = new Intl.NumberFormat(loc, { style: 'currency', currency: 'EUR', currencyDisplay: 'narrowSymbol', currencySign: 'accounting' }).formatToParts(-1.23);
 
   const curPat = partsToNumPattern(curPosParts, '{n}', '{s}');
   const curNegPat = partsToNumPattern(curNegParts, '{n}', '{s}');
