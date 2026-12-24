@@ -9,7 +9,7 @@ order: 56
 
 `ListFormatter` joins items with the locale's separators and conjunctions. Both `ListFormatter.new` and `format` are infallible:
 
-```blood
+```rust
 let and_en: bintl.ListFormatter = bintl.ListFormatter.new(bintl.parse_locale("en")?, .And, .Long)
 assert and_en.format(["Ana", "Iva", "Marko"]) == "Ana, Iva, and Marko"
 
@@ -30,7 +30,7 @@ assert or_es.format(["siete", "ocho"]) == "siete u ocho"
 
 `DisplayNames` gives the names of languages, territories, scripts and whole locales in a locale's language. `DisplayNames.new` and all lookup methods are infallible:
 
-```blood
+```rust
 let en: bintl.DisplayNames = bintl.DisplayNames.new(
     bintl.parse_locale("en")?,
     bintl.DisplayNamesOptions.default(),

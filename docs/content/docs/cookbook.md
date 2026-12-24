@@ -11,7 +11,7 @@ Self-contained Blood recipes for common internationalization tasks using `bintl`
 
 "1 item", "1.0 items", "2.5 items". The number on screen decides the plural form, so resolve first, pick the category from `numbers.resolve(count)`, and format the number with the same `NumberFormatter`:
 
-```blood
+```rust
 pub fn count_label(
     locale: bintl.Locale,
     forms: [(bintl.PluralCategory, str)],
@@ -50,7 +50,7 @@ Because `numbers.resolve(count)` returns the exact rounded and padded `Number` (
 
 Prices are usually stored as whole minor units (cents). Avoid dividing by `100` in binary floating point; build an exact `Number` directly with `multiply_pow10`:
 
-```blood
+```rust
 pub fn from_minor_units(minor: i64, exponent: i32) -> bintl.Number {
     let n: bintl.Number = bintl.Number.from_i64(minor)
     n.multiply_pow10(-exponent)
@@ -78,7 +78,7 @@ assert jpy.format(from_minor_units(1500i64, 0i32)) == "￥1,500"
 
 Add the companion package `bintl.tz` (`pkg/bintl_tz`) to convert Unix milliseconds or RFC 3339 instants into wall times for any of the 16 embedded TZif v2 zones:
 
-```blood
+```rust
 pub fn format_instant(millis: i64, zone: str, tag: str) -> str needs { bintl.CalendarSystem } fails { bintl.IntlError } {
     let wall: bintl.DateTime = bintl_tz.from_unix_millis_in(millis, zone)?
     let formatter: bintl.DateTimeFormatter = bintl.DateTimeFormatter.new(
@@ -105,7 +105,7 @@ If you already have a civil date and wall clock time, build `DateTime` directly 
 
 Compute the day-number difference between two timestamps and pass it to `RelativeTimeFormatter` with `.Auto`:
 
-```blood
+```rust
 pub fn day_number(millis: i64, offset_seconds: i32) -> i64 {
     let local: i64 = millis + offset_seconds.to_i64() * 1000i64
     let q: i64 = local / 86400000i64
@@ -132,7 +132,7 @@ Across daylight-saving transitions, convert each instant with `bintl_tz.from_uni
 
 Because every formatter in `bintl` is a pure value with zero host capabilities (`caps: []`), group the formatters your UI needs in a plain struct and rebuild only when the locale changes:
 
-```blood
+```rust
 pub struct Formatters {
     pub locale: bintl.Locale
     pub count: bintl.PluralRules
@@ -156,7 +156,7 @@ Pass the `Formatters` value anywhere your app renders UI or formats responses.
 
 CLDR output contains non-breaking spaces (`\u{a0}`) and narrow no-break spaces (`\u{202f}`) that compare unequal to ASCII space `" "`. Either write the exact escape sequences, or normalize whitespace in a test helper:
 
-```blood
+```rust
 pub fn plain_spaces(text: str) -> str {
     text.replace("\u{a0}", " ").replace("\u{202f}", " ")
 }
@@ -175,7 +175,7 @@ assert text == "1\u{202f}234,50\u{a0}€"
 
 For HTML or UI layout direction, query `bintl.direction(locale).as_str()`:
 
-```blood
+```rust
 let locale: bintl.Locale = bintl.parse_locale("ar-EG")?
 let html: str = "<html lang=\"${locale.to_str()}\" dir=\"${bintl.direction(locale).as_str()}\">"
 assert html == "<html lang=\"ar-EG\" dir=\"rtl\">"

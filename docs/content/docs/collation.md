@@ -7,7 +7,7 @@ order: 57
 
 `Collator` compares strings using UCA multi-level weights derived from Unicode 15.1.0 NFD plus locale tailorings (`hr`, `de`, `de-u-co-phonebk`, `sv`, and default/root `en`): `č` sorts after `c` in Croatian, `ä` sorts with `a` in German and after `z` in Swedish, and capitals sort alongside their lowercase letters rather than before every lowercase character.
 
-```blood
+```rust
 let hr: bintl.Collator = bintl.Collator.new(bintl.parse_locale("hr")?, bintl.CollatorOptions.default())
 let towns: Vec<str> = ["Zagreb", "Čakovec", "Cres", "Ćuk", "Dubrovnik", "Šibenik", "Split"]
 hr.sort(mut towns)

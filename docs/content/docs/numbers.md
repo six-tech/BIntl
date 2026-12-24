@@ -7,7 +7,7 @@ order: 40
 
 `NumberFormatter` writes a number in a locale's digits, separators and patterns: `1,234.5` in English, `1.234,5` in German, `12,34,567` in Indian English. It also formats percentages and ISO 4217 currencies. Make one per locale and options, then call `.format(number)`.
 
-```blood
+```rust
 let de_loc: bintl.Locale = bintl.parse_locale("de-DE")?
 let de: bintl.NumberFormatter = bintl.NumberFormatter.new(de_loc, bintl.NumberOptions.default())?
 assert de.format(bintl.Number.from_f64(1234.5)?) == "1.234,5"
@@ -28,7 +28,7 @@ assert usd.format(bintl.Number.from_f64(1234.5)?) == "$$1,234.50"
 
 The same value in six locales with default options:
 
-```blood
+```rust
 let opts: bintl.NumberOptions = bintl.NumberOptions.default()
 assert bintl.NumberFormatter.new(bintl.parse_locale("en-US")?, opts)?.format(bintl.Number.from_f64(1234567.891)?) == "1,234,567.891"
 assert bintl.NumberFormatter.new(bintl.parse_locale("de-DE")?, opts)?.format(bintl.Number.from_f64(1234567.891)?) == "1.234.567,891"
@@ -51,7 +51,7 @@ The numbering system comes from the locale, and a `-u-nu-` extension overrides i
 | `f64` | `Number.from_f64(1.5)?` | Shortest round-trip decimal text via `std.json.put_f64` |
 | `f32` | `Number.from_f32(0.1f32)?` | Shortest round-trip decimal text via `std.json.put_f32` |
 
-```blood
+```rust
 let price: bintl.Number = bintl.Number.parse("1.50")?
 assert price.to_str() == "1.50"
 assert !price.is_integer()
@@ -94,7 +94,7 @@ assert bintl.Number.from_f64(-2.5)?.to_f64() == -2.5
 
 Constructors: `NumberOptions.default()`, `NumberOptions.percent()`, `NumberOptions.currency("EUR")`, and `.with_fraction_digits(digits)`.
 
-```blood
+```rust
 let options: bintl.NumberOptions = bintl.NumberOptions {
     style: .Decimal
     minimum_integer_digits: 3u8
@@ -114,7 +114,7 @@ Options are validated in `NumberFormatter.new`, not when constructing the struct
 
 The fraction is rounded half away from zero to the maximum, trailing zeros are stripped, and zeros are padded back up to the minimum.
 
-```blood
+```rust
 let en: bintl.Locale = bintl.parse_locale("en")?
 
 let two: bintl.NumberOptions = bintl.NumberOptions.default().with_fraction_digits(2u8)
@@ -149,7 +149,7 @@ Rounding operates directly on base-10 ASCII digits, so `2.005` rounds cleanly to
 
 A percentage multiplies by `10^2` exactly in base 10 and defaults to 0 fraction digits (`0.25` becomes `25%`).
 
-```blood
+```rust
 let en: bintl.Locale = bintl.parse_locale("en")?
 let percent: bintl.NumberFormatter = bintl.NumberFormatter.new(en, bintl.NumberOptions.percent())?
 assert percent.format(bintl.Number.from_f64(0.25)?) == "25%"
@@ -174,7 +174,7 @@ German writes `25\u{a0}%` with a non-breaking space; Turkish puts `%` in front. 
 
 `NumberOptions.currency("EUR")` takes an ISO 4217 code. The symbol, its position and spacing come from the locale, and the fraction digits come from the currency's ISO 4217 minor unit count:
 
-```blood
+```rust
 assert bintl.NumberFormatter.new(bintl.parse_locale("en-US")?, bintl.NumberOptions.currency("USD"))?.format(bintl.Number.from_f64(1234.5)?) == "$$1,234.50"
 assert bintl.NumberFormatter.new(bintl.parse_locale("de-DE")?, bintl.NumberOptions.currency("EUR"))?.format(bintl.Number.from_f64(1234.5)?) == "1.234,50\u{a0}€"
 assert bintl.NumberFormatter.new(bintl.parse_locale("en")?, bintl.NumberOptions.currency("CAD"))?.format(bintl.Number.from_f64(1234.5)?) == "CA$$1,234.50"
@@ -198,7 +198,7 @@ Money should not travel as `f64`. Build a `Number` from text or from whole minor
 | `.Always` | Always groups once the integer part exceeds the primary group size |
 | `.Min2` | Groups only when there are at least two digits in the first group (5+ digits) |
 
-```blood
+```rust
 let en: bintl.Locale = bintl.parse_locale("en")?
 let never: bintl.NumberOptions = bintl.NumberOptions {
     style: .Decimal
@@ -242,7 +242,7 @@ assert bintl.NumberFormatter.new(bintl.parse_locale("es")?, always)?.format(bint
 | `.ExceptZero` | `-5` | `+5` | `0` | `0` | `0` |
 | `.Negative` | `-5` | `5` | `0` | `0` | `0` |
 
-```blood
+```rust
 let change: bintl.NumberOptions = bintl.NumberOptions {
     style: .Percent
     minimum_integer_digits: 1u8
@@ -261,7 +261,7 @@ assert formatter.format(bintl.Number.from_i64(0i64)) == "0.0%"
 
 `NumberFormatter.resolve` returns the `Number` the formatter will print, before localization: scaled for percentages, rounded and padded to fraction digits (including currency minor digits), padded to `minimum_integer_digits`, with `sign_display` applied.
 
-```blood
+```rust
 let en: bintl.Locale = bintl.parse_locale("en")?
 
 let one_decimal: bintl.NumberFormatter = bintl.NumberFormatter.new(
@@ -277,7 +277,7 @@ assert percent.resolve(bintl.Number.from_f64(0.256)?).to_str() == "26"
 
 Feed `resolve` into `PluralRules.category` so the plural matches what the user reads:
 
-```blood
+```rust
 let en: bintl.Locale = bintl.parse_locale("en")?
 let numbers: bintl.NumberFormatter = bintl.NumberFormatter.new(
     en,

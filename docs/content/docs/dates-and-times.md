@@ -7,7 +7,7 @@ order: 50
 
 `DateTimeFormatter` writes a date, a time of day, or both, in a locale's words, field order, calendar and clock. You give it a `DateTime`, which is a wall time: the year, month, day and time a clock on the wall shows, with no time zone.
 
-```blood
+```rust
 provide { bintl.GregorianCalendar } {
     let moment: bintl.DateTime = bintl.DateTime.new(2026i32, 10u8, 27u8, 15u8, 45u8, 0u8)?
 
@@ -47,7 +47,7 @@ Formatting declares `needs { bintl.CalendarSystem } fails { bintl.IntlError }`. 
 
 Constructors call `.validate()` and fail with `IntlError.InvalidDateTime` for impossible dates or out-of-range fields (February 30th, month 13, hour 24, second 60, nanosecond >= 1,000,000,000). Because fields are public, `DateTimeFormatter.format` validates again before formatting.
 
-```blood
+```rust
 assert (try bintl.DateTime.date(2024i32, 2u8, 29u8)).is_ok()  // leap year
 assert (try bintl.DateTime.date(2026i32, 2u8, 30u8)).is_err()
 assert (try bintl.DateTime.new(2026i32, 1u8, 1u8, 24u8, 0u8, 0u8)).is_err()
@@ -95,7 +95,7 @@ Combine date and time and the locale adds its glue pattern (`Oct 27, 2026, 3:45\
 
 `DateFields` has ten variants: `.Day`, `.MonthDay`, `.YearMonthDay`, `.DayWeekday`, `.MonthDayWeekday`, `.YearMonthDayWeekday`, `.Weekday`, `.Month`, `.YearMonth`, and `.Year`.
 
-```blood
+```rust
 provide { bintl.GregorianCalendar } {
     let m: bintl.DateTime = bintl.DateTime.date(2026i32, 10u8, 27u8)?
     let weekday: bintl.DateTimeOptions = bintl.DateTimeOptions {
@@ -122,7 +122,7 @@ provide { bintl.GregorianCalendar } {
 
 `TimePrecision` is `.Hour` (`3 PM`), `.Minute` (`3:45 PM`), or `.Second` (`3:45:30 PM`).
 
-```blood
+```rust
 provide { bintl.GregorianCalendar } {
     let m: bintl.DateTime = bintl.DateTime.new(2026i32, 10u8, 27u8, 15u8, 45u8, 30u8)?
     let seconds: bintl.DateTimeOptions = bintl.DateTimeOptions {
@@ -148,7 +148,7 @@ The clock comes from the locale (`en-US` uses 12-hour, `de-DE` uses 24-hour), ov
 | `.H12` | `1` to `12` with AM/PM (`h12`) |
 | `.H23` | `0` to `23` (`h23`, or `h24` mapped to `.H23`) |
 
-```blood
+```rust
 provide { bintl.GregorianCalendar } {
     let m: bintl.DateTime = bintl.DateTime.new(2026i32, 10u8, 27u8, 15u8, 45u8, 0u8)?
     let en_24: bintl.DateTimeFormatter = bintl.DateTimeFormatter.new(
@@ -172,7 +172,7 @@ provide { bintl.GregorianCalendar } {
 
 Core `bintl` defines `service CalendarSystem default GregorianCalendar`, which formats dates on the Gregorian calendar even for `th-TH` or `fa`. To enable non-Gregorian calendars, add the pure companion package `bintl.calendars` (`caps: []`) and provide `bintl_calendars.NonGregorianCalendars`:
 
-```blood
+```rust
 provide { bintl_calendars.NonGregorianCalendars } {
     let m: bintl.DateTime = bintl.DateTime.new(2026i32, 10u8, 27u8, 15u8, 45u8, 30u8)?
 
@@ -221,7 +221,7 @@ Passing `-u-ca-gregory` or `-u-ca-iso8601` falls straight back to Gregorian form
 
 Use `DateTime.from_unix_millis(millis, utc_offset_seconds)` when you already know the UTC offset in seconds east of UTC (`3600i32` for UTC+1):
 
-```blood
+```rust
 let millis: i64 = 1793112330000i64 // 2026-10-27T14:45:30Z
 let wall: bintl.DateTime = bintl.DateTime.from_unix_millis(millis, 3600i32)? // UTC+1
 assert wall == bintl.DateTime.new(2026i32, 10u8, 27u8, 15u8, 45u8, 30u8)?
@@ -234,7 +234,7 @@ Negative timestamps work and preserve millisecond precision in `nanosecond`.
 
 Core `bintl` contains no time zone database (`caps: []`). For IANA zone conversion, add the companion package **`bintl.tz`** (`namespace bintl_tz`, `pkg/bintl_tz`):
 
-```blood
+```rust
 let winter: bintl.DateTime = bintl_tz.from_instant("2026-11-02T09:30:00Z", "Europe/Zagreb")?
 assert (winter.hour, winter.minute) == (10u8, 30u8) // CET (UTC+1)
 
@@ -255,7 +255,7 @@ Always pass the instant to `bintl_tz.from_instant` or `bintl_tz.from_unix_millis
 
 `DateRangeFormatter` formats both ends using `DateTimeFormatter` and joins them with the locale's range separator. When both ends format identically, it returns just one copy:
 
-```blood
+```rust
 provide { bintl.GregorianCalendar } {
     let start: bintl.DateTime = bintl.DateTime.date(2026i32, 10u8, 27u8)?
     let end: bintl.DateTime = bintl.DateTime.date(2026i32, 10u8, 30u8)?

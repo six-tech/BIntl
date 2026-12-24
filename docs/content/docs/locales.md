@@ -9,7 +9,7 @@ A `Locale` says which language, script and territory to format for, plus the use
 
 ## Reading a tag
 
-```blood
+```rust
 assert bintl.parse_locale("en-US")?.to_str() == "en-US"
 assert bintl.parse_locale("sr-Latn-RS")?.to_str() == "sr-Latn-RS"
 assert bintl.parse_locale("de-CH-u-nu-latn")?.to_str() == "de-CH-u-nu-latn"
@@ -18,7 +18,7 @@ assert (try bintl.parse_locale("not a tag")).is_err()
 
 `parse_locale` reads BCP 47 tags: language, optional script, territory (2-letter region or 3-digit UN M.49 code) and variants, then Unicode extensions after `-u-`. Case is normalized (`EN-us` reads as `en-US`), surrounding whitespace is trimmed, and `-u-` extension keys are sorted canonically:
 
-```blood
+```rust
 let ext: bintl.Locale = bintl.parse_locale("de-CH-u-nu-latn-hc-h23")?
 assert ext.to_str() == "de-CH-u-hc-h23-nu-latn"
 assert ext.u_extension("hc") == .Some("h23")
@@ -72,7 +72,7 @@ Extensions after `-u-` carry the user's preferences, and the formatters honor th
 
 `negotiate` takes the user's preferred locales in order, the locales your app supports, and a default. It returns the best match from `available`, or the default.
 
-```blood
+```rust
 let available: [bintl.Locale; 3] = [
     bintl.parse_locale("en")?,
     bintl.parse_locale("de")?,
@@ -99,7 +99,7 @@ Each requested locale is tried before the next one, along CLDR's parent-locale f
 
 At a step without a territory, an available locale without a territory is preferred; otherwise any territory of that language matches. So a user asking for `fr-FR` gets `fr-CA` over your default when `fr-CA` is all you have:
 
-```blood
+```rust
 let available: [bintl.Locale; 3] = [
     bintl.parse_locale("en")?,
     bintl.parse_locale("de")?,
@@ -130,7 +130,7 @@ When a tag names no script, its language's likely script from CLDR is used.
 
 The Unicode extensions of the matching requested locale are copied onto the answer, while the rest of the requested tag (such as its territory) is not:
 
-```blood
+```rust
 let available: [bintl.Locale; 2] = [bintl.parse_locale("en")?, bintl.parse_locale("de")?]
 let best: bintl.Locale = bintl.negotiate([bintl.parse_locale("de-CH-u-hc-h12")?], available, available[0u64])
 assert best.to_str() == "de-u-hc-h12"
@@ -146,7 +146,7 @@ Which translation to show is a choice among what you have, which is what `negoti
 
 `bintl` has no `Accept-Language` parser and reads no environment variables (`caps: []`). Both are short helpers at the edge of your app:
 
-```blood
+```rust
 pub fn system_locale(default_loc: bintl.Locale) -> bintl.Locale needs { std.sys.Env } {
     let vars: [str; 2] = ["LC_ALL", "LANG"]
     for name in vars {
@@ -166,7 +166,7 @@ For HTTP `Accept-Language` headers (`fr-CH, fr;q=0.9, en;q=0.8, *;q=0.5`), split
 
 `direction` answers whether a locale's script runs left to right or right to left, using the tag's script or the language's likely script.
 
-```blood
+```rust
 assert bintl.direction(bintl.parse_locale("ar")?) == .Rtl
 assert bintl.direction(bintl.parse_locale("he-IL")?) == .Rtl
 assert bintl.direction(bintl.parse_locale("az-Arab")?) == .Rtl // Azerbaijani in Arabic script

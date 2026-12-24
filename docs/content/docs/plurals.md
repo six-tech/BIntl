@@ -7,7 +7,7 @@ order: 30
 
 A plural category tells you which form of a word goes with a number: "1 file", "2 files" in English; "1 datoteka", "2 datoteke", "5 datoteka" in Croatian. `PluralRules` gives the category for a locale, and your text or translation table maps it to a word. You reach for it whenever a sentence contains a count.
 
-```blood
+```rust
 let hr: bintl.PluralRules = bintl.PluralRules.new(bintl.parse_locale("hr")?, .Cardinal)
 
 assert hr.category(bintl.Number.from_i64(1i64)) == .One
@@ -35,7 +35,7 @@ CLDR defines six categories. A language uses a subset, always including `.Other`
 
 Do not read the names as meanings. They are labels for sets of numbers that a language groups together, so `.Many` in French covers millions (and exponents above 5), not "a lot". Call `rules.categories()` to inspect the categories a locale uses, ordered from `.Zero` to `.Other`:
 
-```blood
+```rust
 let ja: bintl.PluralRules = bintl.PluralRules.new(bintl.parse_locale("ja")?, .Cardinal)
 assert ja.categories() == [.Other]
 
@@ -54,7 +54,7 @@ assert ar.categories() == [.Zero, .One, .Two, .Few, .Many, .Other]
 
 `PluralCategory` provides `.as_str()`, `.to_code()`, `std.Show`, `PluralCategory.parse(keyword)` (failing with `IntlError.InvalidOptions` on unknown keywords), and `PluralCategory.all()` for all six in order:
 
-```blood
+```rust
 assert bintl.PluralCategory.Few.as_str() == "few"
 assert std.text.show<bintl.PluralCategory>(.Few) == "few"
 assert bintl.PluralCategory.parse("many")? == .Many
@@ -65,7 +65,7 @@ assert (try bintl.PluralCategory.parse("several")).is_err()
 
 Match on the category returned by `rules.category(count)`:
 
-```blood
+```rust
 pub fn files(rules: bintl.PluralRules, count: i64) -> str {
     let word: str = match rules.category(bintl.Number.from_i64(count)) {
         .One => "datoteka"
@@ -94,7 +94,7 @@ Never write `if n == 1`. Croatian uses `.One` for 21 and 101 too (and fractional
 
 `category` takes a `Number`. A `Number` keeps the digits it was written with, and the plural rules read its CLDR operands (`i`, `v`, `w`, `f`, `t`, `e`), because a language can treat `"1"` and `"1.0"` differently:
 
-```blood
+```rust
 let en: bintl.PluralRules = bintl.PluralRules.new(bintl.parse_locale("en")?, .Cardinal)
 assert en.category(bintl.Number.from_i64(1i64)) == .One      // 1 item
 assert en.category(bintl.Number.parse("1.0")?) == .Other    // 1.0 items
@@ -107,7 +107,7 @@ assert hr.category(bintl.Number.parse("21.0")?) == .Other
 
 A float cannot carry a trailing zero: `Number.from_f64(1.0)?` becomes `1`, because floats are converted through their shortest round-trip decimal text:
 
-```blood
+```rust
 let en: bintl.PluralRules = bintl.PluralRules.new(bintl.parse_locale("en")?, .Cardinal)
 let one: bintl.Number = bintl.Number.from_f64(1.0)?
 assert one.to_str() == "1"
@@ -120,7 +120,7 @@ When the text on screen shows a fixed number of fraction digits ("1.0 items", "2
 
 `PluralKind.Ordinal` is for position: "1st", "2nd", "3rd", "4th". The categories differ from cardinal rules, and many languages only have `.Other`.
 
-```blood
+```rust
 pub fn ordinal(rules: bintl.PluralRules, n: i64) -> str {
     let suffix: str = match rules.category(bintl.Number.from_i64(n)) {
         .One => "st"

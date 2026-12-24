@@ -7,7 +7,7 @@ order: 55
 
 `RelativeTimeFormatter` writes a time relative to now in one unit. A non-negative value is in the future; a negative value (including `-0`) is in the past.
 
-```blood
+```rust
 let en: bintl.Locale = bintl.parse_locale("en")?
 let days: bintl.RelativeTimeFormatter = bintl.RelativeTimeFormatter.new(
     en,

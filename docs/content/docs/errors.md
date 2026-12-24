@@ -7,7 +7,7 @@ order: 70
 
 Fallible calls in `bintl`, `bintl.calendars`, and `bintl.tz` declare `fails { IntlError }` (or `fails { bintl.IntlError }`). `IntlError` derives `Eq`, implements `std.Show`, and exposes `.to_str() -> str`. Pure lookups and formatters such as `PluralRules.category`, `NumberFormatter.format`, `ListFormatter.format`, `DisplayNames`, and `Collator` are infallible.
 
-```blood
+```rust
 pub fn price(tag: str, code: str, amount: bintl.Number) -> str fails { bintl.IntlError } {
     let formatter: bintl.NumberFormatter = bintl.NumberFormatter.new(
         bintl.parse_locale(tag)?,
@@ -58,7 +58,7 @@ Match on the variant when presenting user-facing messages, and log `.to_str()` f
 
 Use `try` to turn any `fails { IntlError }` call into a `Result<T, IntlError>` at the boundary where user input enters:
 
-```blood
+```rust
 pub fn locale_or(default_loc: bintl.Locale, tag: str) -> bintl.Locale {
     match (try bintl.parse_locale(tag)) {
         .Ok(loc) => loc

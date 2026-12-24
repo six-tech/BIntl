@@ -17,7 +17,7 @@ blood pkg add github:six-tech/BIntl@v0.1.2 --path pkg/bintl
 
 Or declare it in `package.blood`:
 
-```blood
+```rust
 Package {
     name: "my_app"
     version: "0.1.0"
@@ -47,7 +47,7 @@ Add `bintl.calendars` or `bintl.tz` the same way with `--path pkg/bintl_calendar
 
 Every formatter is built from a `Locale`, which `parse_locale` reads from a language tag, plus the options for what it shows. Date formatting declares `needs { bintl.CalendarSystem }`, fulfilled by `provide { bintl.GregorianCalendar }` or `provide { bintl_calendars.NonGregorianCalendars }`.
 
-```blood
+```rust
 namespace app
 
 pub fn first_steps() -> () fails { bintl.IntlError } {

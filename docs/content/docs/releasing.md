@@ -15,7 +15,7 @@ blood pkg add github:six-tech/BIntl@v0.1.2 --path pkg/bintl
 
 Or in `package.blood`:
 
-```blood
+```rust
 Dep {
     name: "bintl"
     source: .Git { url: "https://github.com/six-tech/BIntl", tag: "v0.1.2", path: "pkg/bintl" }

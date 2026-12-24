@@ -72,7 +72,7 @@ next:
 
 A plural category is a property of how the number is shown. In English "1 item" takes `one` and "1.0 items" takes `other`, so `Number` keeps the digits you give it.
 
-```blood
+```rust
 let en: bintl.PluralRules = bintl.PluralRules.new(bintl.parse_locale("en")?, .Cardinal)
 assert en.category(bintl.Number.from_i64(1i64)) == .One
 assert en.category(bintl.Number.parse("1.0")?) == .Other
@@ -88,7 +88,7 @@ assert pl.category(bintl.Number.from_i64(5i64)) == .Many
 
 The same amount reads differently per locale: symbol position, separators, spacing and the currency's own number of digits.
 
-```blood
+```rust
 let de: bintl.NumberFormatter = bintl.NumberFormatter.new(
     bintl.parse_locale("de-DE")?,
     bintl.NumberOptions.currency("EUR"),
@@ -108,7 +108,7 @@ assert us.format(bintl.Number.from_f64(1234.5)?) == "$$1,234.50"
 
 Dates in `bintl` are wall times on the ISO (Gregorian) calendar. Pass a Unix timestamp and UTC offset to `DateTime.from_unix_millis`, or add the companion package `bintl.tz` to convert RFC 3339 instants and Unix milliseconds over embedded IANA TZif v2 zones.
 
-```blood
+```rust
 let millis: i64 = 1793112330000i64 // 2026-10-27T14:45:30Z
 let wall: bintl.DateTime = bintl.DateTime.from_unix_millis(millis, 3600i32)? // UTC+1
 let options: bintl.DateTimeOptions = bintl.DateTimeOptions.date_time(.Medium)
@@ -127,7 +127,7 @@ provide { bintl.GregorianCalendar } {
 
 `negotiate` walks the user's list in order, trying each entry's CLDR fallback chain (`de-AT` then `de`) before the next entry, and keeps the user's Unicode extensions such as `-u-hc-h12`.
 
-```blood
+```rust
 let available: [bintl.Locale; 3] = [
     bintl.parse_locale("en")?,
     bintl.parse_locale("de")?,

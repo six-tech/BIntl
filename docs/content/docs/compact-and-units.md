@@ -9,7 +9,7 @@ order: 45
 
 `CompactNumberFormatter` writes a number with its magnitude as an abbreviation or a word, following CLDR compact patterns for the locale:
 
-```blood
+```rust
 let short_en: bintl.CompactNumberFormatter = bintl.CompactNumberFormatter.new(
     bintl.parse_locale("en")?,
     .Short,
@@ -34,7 +34,7 @@ assert long_de.format(bintl.Number.from_i64(3400000i64)) == "3,4 Millionen"
 
 `UnitFormatter` writes amounts of a unit of measure named by its CLDR id:
 
-```blood
+```rust
 let en: bintl.Locale = bintl.parse_locale("en")?
 let km: bintl.UnitFormatter = bintl.UnitFormatter.new(en, "kilometer", bintl.UnitOptions.default())?
 assert km.format(bintl.Number.from_f64(5.25)?) == "5.25 km"

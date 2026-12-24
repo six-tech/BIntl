@@ -32,7 +32,7 @@ blood test --release --all-reaching
 
 ## Release Dependency Example
 
-```blood
+```rust
 Dep {
     name: "bintl"
     source: .Git { url: "https://github.com/six-tech/BIntl", tag: "v0.1.2", path: "pkg/bintl" }
