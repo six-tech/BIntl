@@ -1,4 +1,0 @@
-namespace bintl_locales_full
-
-/// Wave 0 placeholder module replaced by Wave 1 `locales-full`.
-pub fn wave0_placeholder() -> bool { true }
