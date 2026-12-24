@@ -1,0 +1,531 @@
+namespace bintl_ecma402
+
+/// Options for ECMA-402 `Intl.Segmenter`.
+@derive(Copy, Eq)
+pub struct SegmenterOptions {
+    pub granularity: SegmentGranularity = .Grapheme
+}
+
+/// Default `SegmenterOptions` (`Grapheme`).
+pub fn SegmenterOptions.default() -> SegmenterOptions {
+    SegmenterOptions {}
+}
+
+/// Resolved options returned by `Segmenter.resolved_options()`.
+@derive(Eq)
+pub struct ResolvedSegmenterOptions {
+    pub locale: str
+    pub granularity: SegmentGranularity
+}
+
+/// Pure-Blood (`caps: []`) UAX #29 `Intl.Segmenter`.
+///
+/// - `.Grapheme` delegates directly to Blood `0.0.22` built-in `std.text.next_grapheme` (0 B duplicate tables).
+/// - `.Word` implements Unicode 16.0 UAX #29 WB1–WB999 + ZWJ emoji + Regional_Indicator + `is_word_like`.
+/// - `.Sentence` implements Unicode 16.0 UAX #29 SB1–SB998.
+@derive(Eq)
+pub struct Segmenter {
+    priv locale: bintl.Locale
+    priv granularity: SegmentGranularity
+}
+
+/// Creates a `Segmenter` for `locale` and `granularity`.
+pub fn Segmenter.new(locale: bintl.Locale, granularity: SegmentGranularity = .Grapheme) -> Segmenter {
+    Segmenter {
+        locale: locale.clone()
+        granularity: granularity
+    }
+}
+
+/// Creates a `Segmenter` from `locale` and `SegmenterOptions`.
+pub fn Segmenter.with_options(locale: bintl.Locale, options: SegmenterOptions) -> Segmenter {
+    Segmenter {
+        locale: locale.clone()
+        granularity: options.granularity
+    }
+}
+
+/// Returns the ECMA-402 resolved options for this `Segmenter`.
+pub fn Segmenter.resolved_options(s: Segmenter) -> ResolvedSegmenterOptions {
+    ResolvedSegmenterOptions {
+        locale: s.locale.base_tag()
+        granularity: s.granularity
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Grapheme segmentation (delegated directly to std.text.next_grapheme)
+// ---------------------------------------------------------------------------
+
+priv fn seg_graphemes(text: str) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    let len: u64 = text.len()
+    let pos: u64 = 0u64
+    while pos < len {
+        let next: u64 = std.text.next_grapheme(text, pos)
+        let slice: view str = text[pos..next]
+        out.push(Segment {
+            segment: slice.to_owned()
+            index: pos
+            is_word_like: .None
+        })
+        pos = next
+    }
+    out
+}
+
+priv fn seg_grapheme_containing(text: str, byte_index: u64) -> Option<Segment> {
+    let len: u64 = text.len()
+    if byte_index >= len { return .None }
+    let pos: u64 = 0u64
+    while pos < len {
+        let next: u64 = std.text.next_grapheme(text, pos)
+        if byte_index < next {
+            let slice: view str = text[pos..next]
+            return .Some(Segment {
+                segment: slice.to_owned()
+                index: pos
+                is_word_like: .None
+            })
+        }
+        pos = next
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Word segmentation (Unicode 16.0 UAX #29 WB1–WB999)
+// ---------------------------------------------------------------------------
+
+priv fn seg_wb_prop(raw: u8) -> u8 {
+    raw & SEG_WB_PROP_MASK
+}
+
+priv fn seg_wb_is_ext_pict(raw: u8) -> bool {
+    (raw & SEG_WB_EXT_PICT) != 0u8
+}
+
+priv fn seg_wb_is_ignorable(p: u8) -> bool {
+    p == SEG_WB_EXTEND || p == SEG_WB_FORMAT || p == SEG_WB_ZWJ
+}
+
+priv fn seg_wb_is_newline(p: u8) -> bool {
+    p == SEG_WB_NEWLINE || p == SEG_WB_CR || p == SEG_WB_LF
+}
+
+priv fn seg_wb_is_ahletter(p: u8) -> bool {
+    p == SEG_WB_ALETTER || p == SEG_WB_HEBREW_LETTER
+}
+
+priv fn seg_wb_is_midnumletq(p: u8) -> bool {
+    p == SEG_WB_MIDNUMLET || p == SEG_WB_SINGLE_QUOTE
+}
+
+/// Walks left from `idx` (inclusive) skipping `Extend | Format | ZWJ`, returning the index
+/// of the first non-ignorable token (or `.None` if none precedes or a newline is hit).
+priv fn seg_wb_prev_non_ignorable(wb: [u8], idx: u64) -> Option<u64> {
+    let cur: u64 = idx
+    loop {
+        let p: u8 = seg_wb_prop(wb[cur])
+        if !seg_wb_is_ignorable(p) {
+            return if seg_wb_is_newline(p) { .None } else { .Some(cur) }
+        }
+        if cur == 0u64 { return .None }
+        cur -= 1u64
+    }
+}
+
+/// Walks right from `idx` (inclusive) skipping `Extend | Format | ZWJ`.
+priv fn seg_wb_next_non_ignorable(wb: [u8], idx: u64) -> Option<u64> {
+    let n: u64 = wb.len
+    let cur: u64 = idx
+    while cur < n {
+        let p: u8 = seg_wb_prop(wb[cur])
+        if !seg_wb_is_ignorable(p) {
+            return if seg_wb_is_newline(p) { .None } else { .Some(cur) }
+        }
+        cur += 1u64
+    }
+    .None
+}
+
+/// Evaluates UAX #29 WB3–WB999 between token `i` and token `i + 1`.
+priv fn seg_is_word_break(wb: [u8], i: u64) -> bool {
+    let raw_l: u8 = wb[i]
+    let raw_r: u8 = wb[i + 1u64]
+    let pl: u8 = seg_wb_prop(raw_l)
+    let pr: u8 = seg_wb_prop(raw_r)
+
+    // WB3: CR × LF
+    if pl == SEG_WB_CR && pr == SEG_WB_LF { return false }
+    // WB3a: (Newline | CR | LF) ÷
+    if seg_wb_is_newline(pl) { return true }
+    // WB3b: ÷ (Newline | CR | LF)
+    if seg_wb_is_newline(pr) { return true }
+    // WB3c: ZWJ × Extended_Pictographic
+    if pl == SEG_WB_ZWJ && seg_wb_is_ext_pict(raw_r) { return false }
+    // WB3d: WSegSpace × WSegSpace
+    if pl == SEG_WB_WSEGSPACE && pr == SEG_WB_WSEGSPACE { return false }
+
+    // WB4: X (Extend | Format | ZWJ)* -> X
+    if seg_wb_is_ignorable(pr) { return false }
+
+    let .Some(eff_l_idx) = seg_wb_prev_non_ignorable(wb, i) else {
+        return true
+    }
+    let l: u8 = seg_wb_prop(wb[eff_l_idx])
+    let r: u8 = pr
+
+    // WB5: AHLetter × AHLetter
+    if seg_wb_is_ahletter(l) && seg_wb_is_ahletter(r) { return false }
+
+    // WB6: AHLetter × (MidLetter | MidNumLetQ) AHLetter
+    if seg_wb_is_ahletter(l) && (r == SEG_WB_MIDLETTER || seg_wb_is_midnumletq(r)) {
+        if i + 2u64 < wb.len {
+            if seg_wb_next_non_ignorable(wb, i + 2u64) is .Some(nx) {
+                if seg_wb_is_ahletter(seg_wb_prop(wb[nx])) { return false }
+            }
+        }
+    }
+
+    // WB7: AHLetter (MidLetter | MidNumLetQ) × AHLetter
+    if (l == SEG_WB_MIDLETTER || seg_wb_is_midnumletq(l)) && seg_wb_is_ahletter(r) {
+        if eff_l_idx > 0u64 {
+            if seg_wb_prev_non_ignorable(wb, eff_l_idx - 1u64) is .Some(pv) {
+                if seg_wb_is_ahletter(seg_wb_prop(wb[pv])) { return false }
+            }
+        }
+    }
+
+    // WB7a: Hebrew_Letter × Single_Quote
+    if l == SEG_WB_HEBREW_LETTER && r == SEG_WB_SINGLE_QUOTE { return false }
+
+    // WB7b: Hebrew_Letter × Double_Quote Hebrew_Letter
+    if l == SEG_WB_HEBREW_LETTER && r == SEG_WB_DOUBLE_QUOTE {
+        if i + 2u64 < wb.len {
+            if seg_wb_next_non_ignorable(wb, i + 2u64) is .Some(nx) {
+                if seg_wb_prop(wb[nx]) == SEG_WB_HEBREW_LETTER { return false }
+            }
+        }
+    }
+
+    // WB7c: Hebrew_Letter Double_Quote × Hebrew_Letter
+    if l == SEG_WB_DOUBLE_QUOTE && r == SEG_WB_HEBREW_LETTER {
+        if eff_l_idx > 0u64 {
+            if seg_wb_prev_non_ignorable(wb, eff_l_idx - 1u64) is .Some(pv) {
+                if seg_wb_prop(wb[pv]) == SEG_WB_HEBREW_LETTER { return false }
+            }
+        }
+    }
+
+    // WB8: Numeric × Numeric
+    if l == SEG_WB_NUMERIC && r == SEG_WB_NUMERIC { return false }
+    // WB9: AHLetter × Numeric
+    if seg_wb_is_ahletter(l) && r == SEG_WB_NUMERIC { return false }
+    // WB10: Numeric × AHLetter
+    if l == SEG_WB_NUMERIC && seg_wb_is_ahletter(r) { return false }
+
+    // WB11: Numeric (MidNum | MidNumLetQ) × Numeric
+    if (l == SEG_WB_MIDNUM || seg_wb_is_midnumletq(l)) && r == SEG_WB_NUMERIC {
+        if eff_l_idx > 0u64 {
+            if seg_wb_prev_non_ignorable(wb, eff_l_idx - 1u64) is .Some(pv) {
+                if seg_wb_prop(wb[pv]) == SEG_WB_NUMERIC { return false }
+            }
+        }
+    }
+
+    // WB12: Numeric × (MidNum | MidNumLetQ) Numeric
+    if l == SEG_WB_NUMERIC && (r == SEG_WB_MIDNUM || seg_wb_is_midnumletq(r)) {
+        if i + 2u64 < wb.len {
+            if seg_wb_next_non_ignorable(wb, i + 2u64) is .Some(nx) {
+                if seg_wb_prop(wb[nx]) == SEG_WB_NUMERIC { return false }
+            }
+        }
+    }
+
+    // WB13: Katakana × Katakana
+    if l == SEG_WB_KATAKANA && r == SEG_WB_KATAKANA { return false }
+
+    // WB13a: (AHLetter | Numeric | Katakana | ExtendNumLet) × ExtendNumLet
+    if (seg_wb_is_ahletter(l) || l == SEG_WB_NUMERIC || l == SEG_WB_KATAKANA || l == SEG_WB_EXTENDNUMLET)
+        && r == SEG_WB_EXTENDNUMLET
+    {
+        return false
+    }
+
+    // WB13b: ExtendNumLet × (AHLetter | Numeric | Katakana)
+    if l == SEG_WB_EXTENDNUMLET && (seg_wb_is_ahletter(r) || r == SEG_WB_NUMERIC || r == SEG_WB_KATAKANA) {
+        return false
+    }
+
+    // WB15 / WB16: (sot | [^RI]) (RI RI)* RI × RI
+    if l == SEG_WB_REGIONAL_INDICATOR && r == SEG_WB_REGIONAL_INDICATOR {
+        let ri_count: u64 = 1u64
+        let scan: u64 = eff_l_idx
+        while scan > 0u64 {
+            let .Some(pv) = seg_wb_prev_non_ignorable(wb, scan - 1u64) else { break }
+            if seg_wb_prop(wb[pv]) != SEG_WB_REGIONAL_INDICATOR { break }
+            ri_count += 1u64
+            scan = pv
+        }
+        if (ri_count % 2u64) == 1u64 { return false }
+    }
+
+    // WB999: Any ÷ Any
+    true
+}
+
+priv fn seg_span_is_word_like(wb: [u8], start_tok: u64, end_tok: u64) -> bool {
+    for k in start_tok..end_tok {
+        let raw: u8 = wb[k]
+        if (raw & SEG_WB_WORD_LIKE) != 0u8 { return true }
+        let p: u8 = seg_wb_prop(raw)
+        if p == SEG_WB_ALETTER || p == SEG_WB_HEBREW_LETTER || p == SEG_WB_KATAKANA || p == SEG_WB_NUMERIC {
+            return true
+        }
+    }
+    false
+}
+
+priv fn seg_words(text: str) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    let len: u64 = text.len()
+    if len == 0u64 { return out }
+
+    let offsets: Vec<u64> = []
+    let wb: Vec<u8> = []
+    let at: u64 = 0u64
+    while at < len {
+        let dec: std.text.Decoded = std.text.decode_char(text, at)
+        offsets.push(at)
+        wb.push(seg_wb_raw(dec.c))
+        at += dec.len
+    }
+    offsets.push(len)
+
+    let n: u64 = wb.len()
+    let wb_view: [u8] = wb.view_of()
+    let seg_start_tok: u64 = 0u64
+    for i in 0u64..(n - 1u64) {
+        if seg_is_word_break(wb_view, i) {
+            let b0: u64 = offsets[seg_start_tok]
+            let b1: u64 = offsets[i + 1u64]
+            let slice: view str = text[b0..b1]
+            out.push(Segment {
+                segment: slice.to_owned()
+                index: b0
+                is_word_like: .Some(seg_span_is_word_like(wb_view, seg_start_tok, i + 1u64))
+            })
+            seg_start_tok = i + 1u64
+        }
+    }
+    let last_b0: u64 = offsets[seg_start_tok]
+    let last_slice: view str = text[last_b0..len]
+    out.push(Segment {
+        segment: last_slice.to_owned()
+        index: last_b0
+        is_word_like: .Some(seg_span_is_word_like(wb_view, seg_start_tok, n))
+    })
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Sentence segmentation (Unicode 16.0 UAX #29 SB1–SB998)
+// ---------------------------------------------------------------------------
+
+priv fn seg_sb_is_parasep(p: u8) -> bool {
+    p == SEG_SB_SEP || p == SEG_SB_CR || p == SEG_SB_LF
+}
+
+priv fn seg_sb_is_ignorable(p: u8) -> bool {
+    p == SEG_SB_EXTEND || p == SEG_SB_FORMAT
+}
+
+priv fn seg_sb_is_saterm(p: u8) -> bool {
+    p == SEG_SB_ATERM || p == SEG_SB_STERM
+}
+
+priv fn seg_sb_prev_non_ignorable(sb: [u8], idx: u64) -> Option<u64> {
+    let cur: u64 = idx
+    loop {
+        let p: u8 = sb[cur]
+        if !seg_sb_is_ignorable(p) { return .Some(cur) }
+        if cur == 0u64 { return .None }
+        cur -= 1u64
+    }
+}
+
+/// Checks whether walking left from `eff_l_idx` (inclusive) matches `(ATerm | STerm) Close* Sp*`,
+/// returning `0` (no match), `1` (matched `ATerm`), or `2` (matched `STerm`).
+/// When `allow_sp` is false, checks `(ATerm | STerm) Close*` only (for SB9).
+priv fn seg_sb_back_to_saterm(sb: [u8], eff_l_idx: u64, allow_sp: bool) -> u8 {
+    let cur: u64 = eff_l_idx
+    let phase: u8 = if allow_sp { 0u8 } else { 1u8 } // 0 = Sp*, 1 = Close*
+    loop {
+        let p: u8 = sb[cur]
+        if seg_sb_is_ignorable(p) {
+            if cur == 0u64 { return 0u8 }
+            cur -= 1u64
+            continue
+        }
+        if phase == 0u8 && p == SEG_SB_SP {
+            if cur == 0u64 { return 0u8 }
+            cur -= 1u64
+            continue
+        }
+        if p == SEG_SB_CLOSE {
+            phase = 1u8
+            if cur == 0u64 { return 0u8 }
+            cur -= 1u64
+            continue
+        }
+        if p == SEG_SB_ATERM { return 1u8 }
+        if p == SEG_SB_STERM { return 2u8 }
+        return 0u8
+    }
+}
+
+/// Evaluates UAX #29 SB3–SB998 between token `i` and token `i + 1`.
+priv fn seg_is_sentence_break(sb: [u8], i: u64) -> bool {
+    let pl: u8 = sb[i]
+    let pr: u8 = sb[i + 1u64]
+
+    // SB3: CR × LF
+    if pl == SEG_SB_CR && pr == SEG_SB_LF { return false }
+    // SB4: ParaSep ÷
+    if seg_sb_is_parasep(pl) { return true }
+    // SB5: X (Extend | Format)* -> X
+    if seg_sb_is_ignorable(pr) { return false }
+
+    let .Some(eff_l_idx) = seg_sb_prev_non_ignorable(sb, i) else {
+        return false
+    }
+    let l: u8 = sb[eff_l_idx]
+    let r: u8 = pr
+
+    // SB6: ATerm × Numeric
+    if l == SEG_SB_ATERM && r == SEG_SB_NUMERIC { return false }
+
+    // SB7: (Upper | Lower) ATerm × Upper
+    if l == SEG_SB_ATERM && r == SEG_SB_UPPER {
+        if eff_l_idx > 0u64 {
+            if seg_sb_prev_non_ignorable(sb, eff_l_idx - 1u64) is .Some(pv) {
+                let pp: u8 = sb[pv]
+                if pp == SEG_SB_UPPER || pp == SEG_SB_LOWER { return false }
+            }
+        }
+    }
+
+    let sat_with_sp: u8 = seg_sb_back_to_saterm(sb, eff_l_idx, true)
+
+    // SB8: ATerm Close* Sp* × (¬(OLetter | Upper | Lower | ParaSep | SATerm))* Lower
+    if sat_with_sp == 1u8 {
+        let k: u64 = i + 1u64
+        while k < sb.len {
+            let kp: u8 = sb[k]
+            if seg_sb_is_ignorable(kp) {
+                k += 1u64
+                continue
+            }
+            if kp == SEG_SB_LOWER { return false }
+            if kp == SEG_SB_OLETTER || kp == SEG_SB_UPPER || seg_sb_is_parasep(kp) || seg_sb_is_saterm(kp) {
+                break
+            }
+            k += 1u64
+        }
+    }
+
+    // SB8a: SATerm Close* Sp* × (SContinue | SATerm)
+    if sat_with_sp != 0u8 && (r == SEG_SB_SCONTINUE || seg_sb_is_saterm(r)) {
+        return false
+    }
+
+    // SB9: SATerm Close* × (Close | Sp | ParaSep)
+    if r == SEG_SB_CLOSE || r == SEG_SB_SP || seg_sb_is_parasep(r) {
+        if seg_sb_back_to_saterm(sb, eff_l_idx, false) != 0u8 {
+            return false
+        }
+    }
+
+    // SB10: SATerm Close* Sp* × (Sp | ParaSep)
+    if sat_with_sp != 0u8 && (r == SEG_SB_SP || seg_sb_is_parasep(r)) {
+        return false
+    }
+
+    // SB11: SATerm Close* Sp* ParaSep? ÷
+    if sat_with_sp != 0u8 {
+        return true
+    }
+
+    // SB998: Any × Any
+    false
+}
+
+priv fn seg_sentences(text: str) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    let len: u64 = text.len()
+    if len == 0u64 { return out }
+
+    let offsets: Vec<u64> = []
+    let sb: Vec<u8> = []
+    let at: u64 = 0u64
+    while at < len {
+        let dec: std.text.Decoded = std.text.decode_char(text, at)
+        offsets.push(at)
+        sb.push(seg_sb_prop(dec.c))
+        at += dec.len
+    }
+    offsets.push(len)
+
+    let n: u64 = sb.len()
+    let sb_view: [u8] = sb.view_of()
+    let seg_start_tok: u64 = 0u64
+    for i in 0u64..(n - 1u64) {
+        if seg_is_sentence_break(sb_view, i) {
+            let b0: u64 = offsets[seg_start_tok]
+            let b1: u64 = offsets[i + 1u64]
+            let slice: view str = text[b0..b1]
+            out.push(Segment {
+                segment: slice.to_owned()
+                index: b0
+                is_word_like: .None
+            })
+            seg_start_tok = i + 1u64
+        }
+    }
+    let last_b0: u64 = offsets[seg_start_tok]
+    let last_slice: view str = text[last_b0..len]
+    out.push(Segment {
+        segment: last_slice.to_owned()
+        index: last_b0
+        is_word_like: .None
+    })
+    out
+}
+
+/// Segments `text` according to this segmenter's granularity.
+pub fn Segmenter.segment(s: Segmenter, text: str) -> Vec<Segment> {
+    match s.granularity {
+        .Grapheme => seg_graphemes(text)
+        .Word => seg_words(text)
+        .Sentence => seg_sentences(text)
+    }
+}
+
+/// Returns the `Segment` containing UTF-8 byte offset `byte_index` (handling mid-codepoint
+/// and mid-cluster byte indices), or `.None` if `byte_index >= text.len()`.
+pub fn Segmenter.containing(s: Segmenter, text: str, byte_index: u64) -> Option<Segment> {
+    if byte_index >= text.len() { return .None }
+    match s.granularity {
+        .Grapheme => seg_grapheme_containing(text, byte_index)
+        .Word | .Sentence => {
+            let segs: Vec<Segment> = s.segment(text)
+            for seg in segs {
+                if byte_index >= seg.index && byte_index < seg.index + seg.segment.len() {
+                    return .Some(seg.clone())
+                }
+            }
+            .None
+        }
+    }
+}

@@ -1,0 +1,741 @@
+namespace bintl_ecma402
+
+/// All 7 ECMA-402 `Intl.DisplayNames` `type` categories (including `Dialect`).
+@derive(Copy, Eq)
+pub enum DisplayNamesType {
+    Language
+    Region
+    Script
+    Currency
+    Calendar
+    DateTimeField
+    Dialect
+}
+
+/// Canonical ECMA-402 string name for `DisplayNamesType`.
+pub fn DisplayNamesType.as_str(t: DisplayNamesType) -> str {
+    match t {
+        .Language => "language"
+        .Region => "region"
+        .Script => "script"
+        .Currency => "currency"
+        .Calendar => "calendar"
+        .DateTimeField => "dateTimeField"
+        .Dialect => "dialect"
+    }
+}
+
+/// Parses an ECMA-402 `DisplayNames` `type` option string.
+pub fn DisplayNamesType.parse(text: str) -> DisplayNamesType fails { bintl.IntlError } {
+    match text {
+        "language" => .Language
+        "region" => .Region
+        "script" => .Script
+        "currency" => .Currency
+        "calendar" => .Calendar
+        "dateTimeField" => .DateTimeField
+        "dialect" => .Dialect
+        _ => fail .InvalidOptions("`$text` is not a valid DisplayNames type")
+    }
+}
+
+impl std.Show for DisplayNamesType {
+    pub fn show(t: DisplayNamesType, mut out: str) {
+        out.push(t.as_str())
+    }
+}
+
+/// All 3 ECMA-402 `Intl.DisplayNames` style widths.
+@derive(Copy, Eq)
+pub enum DisplayNamesStyle {
+    Long
+    Short
+    Narrow
+}
+
+/// Canonical ECMA-402 string name for `DisplayNamesStyle`.
+pub fn DisplayNamesStyle.as_str(s: DisplayNamesStyle) -> str {
+    match s {
+        .Long => "long"
+        .Short => "short"
+        .Narrow => "narrow"
+    }
+}
+
+/// Parses an ECMA-402 `DisplayNames` `style` option string.
+pub fn DisplayNamesStyle.parse(text: str) -> DisplayNamesStyle fails { bintl.IntlError } {
+    match text {
+        "long" => .Long
+        "short" => .Short
+        "narrow" => .Narrow
+        _ => fail .InvalidOptions("`$text` is not a valid DisplayNames style")
+    }
+}
+
+impl std.Show for DisplayNamesStyle {
+    pub fn show(s: DisplayNamesStyle, mut out: str) {
+        out.push(s.as_str())
+    }
+}
+
+/// ECMA-402 `Intl.DisplayNames` `fallback` behavior when a code has no localized display name.
+@derive(Copy, Eq)
+pub enum DisplayNamesFallback {
+    Code
+    None
+}
+
+/// Canonical ECMA-402 string name for `DisplayNamesFallback`.
+pub fn DisplayNamesFallback.as_str(f: DisplayNamesFallback) -> str {
+    match f {
+        .Code => "code"
+        .None => "none"
+    }
+}
+
+/// Parses an ECMA-402 `DisplayNames` `fallback` option string.
+pub fn DisplayNamesFallback.parse(text: str) -> DisplayNamesFallback fails { bintl.IntlError } {
+    match text {
+        "code" => .Code
+        "none" => .None
+        _ => fail .InvalidOptions("`$text` is not a valid DisplayNames fallback")
+    }
+}
+
+impl std.Show for DisplayNamesFallback {
+    pub fn show(f: DisplayNamesFallback, mut out: str) {
+        out.push(f.as_str())
+    }
+}
+
+/// ECMA-402 `languageDisplay` mode for `Language` display names.
+@derive(Copy, Eq)
+pub enum LanguageDisplay {
+    Dialect
+    Standard
+}
+
+/// Canonical ECMA-402 string name for `LanguageDisplay`.
+pub fn LanguageDisplay.as_str(d: LanguageDisplay) -> str {
+    match d {
+        .Dialect => "dialect"
+        .Standard => "standard"
+    }
+}
+
+/// Parses an ECMA-402 `languageDisplay` option string.
+pub fn LanguageDisplay.parse(text: str) -> LanguageDisplay fails { bintl.IntlError } {
+    match text {
+        "dialect" => .Dialect
+        "standard" => .Standard
+        _ => fail .InvalidOptions("`$text` is not a valid languageDisplay option")
+    }
+}
+
+impl std.Show for LanguageDisplay {
+    pub fn show(d: LanguageDisplay, mut out: str) {
+        out.push(d.as_str())
+    }
+}
+
+/// Options for ECMA-402 `DisplayNames`.
+@derive(Copy, Eq)
+pub struct DisplayNamesOptions {
+    pub kind: DisplayNamesType = .Language
+    pub style: DisplayNamesStyle = .Long
+    pub fallback: DisplayNamesFallback = .Code
+    pub language_display: LanguageDisplay = .Dialect
+}
+
+/// Default `DisplayNamesOptions` (`Language`, `Long`, `Code`, `Dialect`).
+pub fn DisplayNamesOptions.default() -> DisplayNamesOptions {
+    DisplayNamesOptions {}
+}
+
+/// Resolved options returned by `DisplayNames.resolved_options()`.
+@derive(Eq)
+pub struct ResolvedDisplayNamesOptions {
+    pub locale: str
+    pub kind: DisplayNamesType
+    pub style: DisplayNamesStyle
+    pub fallback: DisplayNamesFallback
+    pub language_display: Option<LanguageDisplay>
+}
+
+/// Extended ECMA-402 `Intl.DisplayNames` supporting all 7 types × 3 widths + fallback modes.
+@derive(Eq)
+pub struct DisplayNames {
+    priv locale: bintl.Locale
+    priv options: DisplayNamesOptions
+}
+
+/// Creates a `DisplayNames` instance for `locale` and `options`.
+pub fn DisplayNames.new(locale: bintl.Locale, options: DisplayNamesOptions = DisplayNamesOptions {}) -> DisplayNames {
+    DisplayNames {
+        locale: locale.clone()
+        options: options
+    }
+}
+
+/// Returns the ECMA-402 resolved options for this `DisplayNames` instance.
+pub fn DisplayNames.resolved_options(dn: DisplayNames) -> ResolvedDisplayNamesOptions {
+    let ld: Option<LanguageDisplay> = match dn.options.kind {
+        .Language => .Some(dn.options.language_display)
+        .Dialect => .Some(.Dialect)
+        _ => .None
+    }
+    ResolvedDisplayNamesOptions {
+        locale: dn.locale.base_tag()
+        kind: dn.options.kind
+        style: dn.options.style
+        fallback: dn.options.fallback
+        language_display: ld
+    }
+}
+
+priv fn dn_style_code(s: DisplayNamesStyle) -> u8 {
+    match s {
+        .Long => 0u8
+        .Short => 1u8
+        .Narrow => 2u8
+    }
+}
+
+priv fn dn_ascii_lower(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn dn_ascii_upper(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        out.push_byte(if b >= 'a' && b <= 'z' { b - 32u8 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn dn_ascii_title(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        if i == 0u64 {
+            out.push_byte(if b >= 'a' && b <= 'z' { b - 32u8 } else { b })
+        } else {
+            out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn dn_all_alpha(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        if !std.text.is_ascii_alpha(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn dn_all_digit(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0u64..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn dn_valid_calendar_id(s: str) -> bool {
+    if s.is_empty() { return false }
+    let parts: Vec<str> = s.split("-")
+    for p in parts {
+        let len: u64 = p.len()
+        if len < 3u64 || len > 8u64 { return false }
+        for i in 0u64..len {
+            if !std.text.is_ascii_alnum(p.byte(i)) { return false }
+        }
+    }
+    true
+}
+
+priv fn dn_lookup_with_style_fallback(lang: str, kind: u8, code: str, style: DisplayNamesStyle) -> Option<str> needs { bintl.LocaleDataProvider } {
+    let w: u8 = dn_style_code(style)
+    if bintl.LocaleDataProvider.display_name(lang, kind, code, w) is .Some(name) {
+        return .Some(name)
+    }
+    if style is .Narrow {
+        if bintl.LocaleDataProvider.display_name(lang, kind, code, 1u8) is .Some(name) {
+            return .Some(name)
+        }
+    }
+    if !(style is .Long) {
+        if bintl.LocaleDataProvider.display_name(lang, kind, code, 0u8) is .Some(name) {
+            return .Some(name)
+        }
+    }
+    .None
+}
+
+priv fn dn_fallback_currency_long(lang: str, code: str) -> Option<str> {
+    if lang == "de" {
+        let hit: Option<str> = match code {
+            "USD" => .Some("US-Dollar")
+            "EUR" => .Some("Euro")
+            "GBP" => .Some("Britisches Pfund")
+            "JPY" => .Some("Japanischer Yen")
+            "CHF" => .Some("Schweizer Franken")
+            "CNY" => .Some("Renminbi Yuan")
+            _ => .None
+        }
+        if hit.is_some() { return hit }
+    } else if lang == "fr" {
+        let hit: Option<str> = match code {
+            "USD" => .Some("dollar des États-Unis")
+            "EUR" => .Some("euro")
+            "GBP" => .Some("livre sterling")
+            "JPY" => .Some("yen japonais")
+            "CHF" => .Some("franc suisse")
+            "CNY" => .Some("yuan renminbi chinois")
+            _ => .None
+        }
+        if hit.is_some() { return hit }
+    } else if lang == "hr" {
+        let hit: Option<str> = match code {
+            "USD" => .Some("američki dolar")
+            "EUR" => .Some("euro")
+            "GBP" => .Some("britanska funta")
+            "JPY" => .Some("japanski jen")
+            "CHF" => .Some("švicarski franak")
+            "CNY" => .Some("kineski yuan")
+            _ => .None
+        }
+        if hit.is_some() { return hit }
+    }
+    match code {
+        "AUD" => .Some("Australian Dollar")
+        "BRL" => .Some("Brazilian Real")
+        "CAD" => .Some("Canadian Dollar")
+        "CHF" => .Some("Swiss Franc")
+        "CNY" => .Some("Chinese Yuan")
+        "CZK" => .Some("Czech Koruna")
+        "DKK" => .Some("Danish Krone")
+        "EUR" => .Some("Euro")
+        "GBP" => .Some("British Pound")
+        "HKD" => .Some("Hong Kong Dollar")
+        "HUF" => .Some("Hungarian Forint")
+        "IDR" => .Some("Indonesian Rupiah")
+        "ILS" => .Some("Israeli New Shekel")
+        "INR" => .Some("Indian Rupee")
+        "JPY" => .Some("Japanese Yen")
+        "KRW" => .Some("South Korean Won")
+        "MXN" => .Some("Mexican Peso")
+        "NOK" => .Some("Norwegian Krone")
+        "NZD" => .Some("New Zealand Dollar")
+        "PLN" => .Some("Polish Zloty")
+        "RON" => .Some("Romanian Leu")
+        "RSD" => .Some("Serbian Dinar")
+        "RUB" => .Some("Russian Ruble")
+        "SAR" => .Some("Saudi Riyal")
+        "SEK" => .Some("Swedish Krona")
+        "SGD" => .Some("Singapore Dollar")
+        "THB" => .Some("Thai Baht")
+        "TRY" => .Some("Turkish Lira")
+        "TWD" => .Some("New Taiwan Dollar")
+        "UAH" => .Some("Ukrainian Hryvnia")
+        "USD" => .Some("US Dollar")
+        "VND" => .Some("Vietnamese Dong")
+        "ZAR" => .Some("South African Rand")
+        _ => .None
+    }
+}
+
+priv fn dn_fallback_calendar(lang: str, code: str) -> Option<str> {
+    if lang == "de" {
+        let hit: Option<str> = match code {
+            "buddhist" => .Some("Buddhistischer Kalender")
+            "chinese" => .Some("Chinesischer Kalender")
+            "coptic" => .Some("Koptischer Kalender")
+            "dangi" => .Some("Dangi-Kalender")
+            "ethioaa" => .Some("Äthiopischer Kalender (Amete Alem)")
+            "ethiopic" => .Some("Äthiopischer Kalender")
+            "gregory" => .Some("Gregorianischer Kalender")
+            "hebrew" => .Some("Hebräischer Kalender")
+            "indian" => .Some("Indischer Nationalkalender")
+            "islamic" => .Some("Hijri-Kalender")
+            "islamic-civil" => .Some("Bürgerlicher Hijri-Kalender")
+            "islamic-rgsa" => .Some("Hijri-Kalender (Saudi-Arabien)")
+            "islamic-tbla" => .Some("Tabellarischer Hijri-Kalender")
+            "islamic-umalqura" => .Some("Hijri-Kalender (Umm al-Qura)")
+            "iso8601" => .Some("ISO-8601-Kalender")
+            "japanese" => .Some("Japanischer Kalender")
+            "persian" => .Some("Persischer Kalender")
+            "roc" => .Some("Kalender der Republik China")
+            _ => .None
+        }
+        if hit.is_some() { return hit }
+    } else if lang == "fr" {
+        let hit: Option<str> = match code {
+            "gregory" => .Some("calendrier grégorien")
+            "hebrew" => .Some("calendrier hébraïque")
+            "islamic" => .Some("calendrier hégirien")
+            "islamic-umalqura" => .Some("calendrier hégirien (Oumm al-Qoura)")
+            "iso8601" => .Some("calendrier ISO 8601")
+            "japanese" => .Some("calendrier japonais")
+            "persian" => .Some("calendrier persan")
+            "chinese" => .Some("calendrier chinois")
+            "buddhist" => .Some("calendrier bouddhiste")
+            _ => .None
+        }
+        if hit.is_some() { return hit }
+    } else if lang == "hr" {
+        let hit: Option<str> = match code {
+            "gregory" => .Some("gregorijanski kalendar")
+            "hebrew" => .Some("hebrejski kalendar")
+            "islamic" => .Some("islamski kalendar")
+            "iso8601" => .Some("ISO-8601 kalendar")
+            "japanese" => .Some("japanski kalendar")
+            "persian" => .Some("perzijski kalendar")
+            "chinese" => .Some("kineski kalendar")
+            "buddhist" => .Some("budistički kalendar")
+            _ => .None
+        }
+        if hit.is_some() { return hit }
+    }
+    match code {
+        "buddhist" => .Some("Buddhist Calendar")
+        "chinese" => .Some("Chinese Calendar")
+        "coptic" => .Some("Coptic Calendar")
+        "dangi" => .Some("Dangi Calendar")
+        "ethioaa" => .Some("Ethiopic Amete Alem Calendar")
+        "ethiopic" => .Some("Ethiopic Calendar")
+        "gregory" => .Some("Gregorian Calendar")
+        "hebrew" => .Some("Hebrew Calendar")
+        "indian" => .Some("Indian National Calendar")
+        "islamic" => .Some("Hijri Calendar")
+        "islamic-civil" => .Some("Hijri Calendar (tabular, civil epoch)")
+        "islamic-rgsa" => .Some("Hijri Calendar (Saudi Arabia, sighting)")
+        "islamic-tbla" => .Some("Hijri Calendar (tabular, astronomical epoch)")
+        "islamic-umalqura" => .Some("Hijri Calendar (Umm al-Qura)")
+        "iso8601" => .Some("ISO-8601 Calendar")
+        "japanese" => .Some("Japanese Calendar")
+        "persian" => .Some("Persian Calendar")
+        "roc" => .Some("Minguo Calendar")
+        _ => .None
+    }
+}
+
+priv fn dn_is_valid_datetime_field(code: str) -> bool {
+    match code {
+        "era" | "year" | "quarter" | "month" | "weekOfYear" | "weekday"
+        | "day" | "dayPeriod" | "hour" | "minute" | "second" | "timeZoneName" => true
+        _ => false
+    }
+}
+
+priv fn dn_fallback_datetime_field(lang: str, code: str, style: DisplayNamesStyle) -> Option<str> {
+    if lang == "de" {
+        let hit: Option<str> = match style {
+            .Long => match code {
+                "era" => .Some("Epoche")
+                "year" => .Some("Jahr")
+                "quarter" => .Some("Quartal")
+                "month" => .Some("Monat")
+                "weekOfYear" => .Some("Woche")
+                "weekday" => .Some("Wochentag")
+                "day" => .Some("Tag")
+                "dayPeriod" => .Some("Tageshälfte")
+                "hour" => .Some("Stunde")
+                "minute" => .Some("Minute")
+                "second" => .Some("Sekunde")
+                "timeZoneName" => .Some("Zeitzone")
+                _ => .None
+            }
+            .Short => match code {
+                "era" => .Some("Epoche")
+                "year" => .Some("Jahr")
+                "quarter" => .Some("Quart.")
+                "month" => .Some("Monat")
+                "weekOfYear" => .Some("Woche")
+                "weekday" => .Some("Wochentag")
+                "day" => .Some("Tag")
+                "dayPeriod" => .Some("Tageshälfte")
+                "hour" => .Some("Std.")
+                "minute" => .Some("Min.")
+                "second" => .Some("Sek.")
+                "timeZoneName" => .Some("Zeitzone")
+                _ => .None
+            }
+            .Narrow => match code {
+                "era" => .Some("E")
+                "year" => .Some("J")
+                "quarter" => .Some("Q")
+                "month" => .Some("M")
+                "weekOfYear" => .Some("W")
+                "weekday" => .Some("Wochentag")
+                "day" => .Some("T")
+                "dayPeriod" => .Some("Tagesh.")
+                "hour" => .Some("Std.")
+                "minute" => .Some("Min.")
+                "second" => .Some("Sek.")
+                "timeZoneName" => .Some("Zeitzone")
+                _ => .None
+            }
+        }
+        if hit.is_some() { return hit }
+    } else if lang == "fr" {
+        let hit: Option<str> = match style {
+            .Long => match code {
+                "era" => .Some("ère")
+                "year" => .Some("année")
+                "quarter" => .Some("trimestre")
+                "month" => .Some("mois")
+                "weekOfYear" => .Some("semaine")
+                "weekday" => .Some("jour de la semaine")
+                "day" => .Some("jour")
+                "dayPeriod" => .Some("cadran")
+                "hour" => .Some("heure")
+                "minute" => .Some("minute")
+                "second" => .Some("seconde")
+                "timeZoneName" => .Some("fuseau horaire")
+                _ => .None
+            }
+            .Short => match code {
+                "era" => .Some("ère")
+                "year" => .Some("an")
+                "quarter" => .Some("trim.")
+                "month" => .Some("m.")
+                "weekOfYear" => .Some("sem.")
+                "weekday" => .Some("j. de la sem.")
+                "day" => .Some("j")
+                "dayPeriod" => .Some("cadran")
+                "hour" => .Some("h")
+                "minute" => .Some("min")
+                "second" => .Some("s")
+                "timeZoneName" => .Some("fuseau horaire")
+                _ => .None
+            }
+            .Narrow => match code {
+                "era" => .Some("ère")
+                "year" => .Some("a")
+                "quarter" => .Some("trim.")
+                "month" => .Some("m.")
+                "weekOfYear" => .Some("sem.")
+                "weekday" => .Some("j. sem.")
+                "day" => .Some("j")
+                "dayPeriod" => .Some("cadran")
+                "hour" => .Some("h")
+                "minute" => .Some("min")
+                "second" => .Some("s")
+                "timeZoneName" => .Some("fuseau")
+                _ => .None
+            }
+        }
+        if hit.is_some() { return hit }
+    }
+    match style {
+        .Long => match code {
+            "era" => .Some("era")
+            "year" => .Some("year")
+            "quarter" => .Some("quarter")
+            "month" => .Some("month")
+            "weekOfYear" => .Some("week")
+            "weekday" => .Some("day of the week")
+            "day" => .Some("day")
+            "dayPeriod" => .Some("AM/PM")
+            "hour" => .Some("hour")
+            "minute" => .Some("minute")
+            "second" => .Some("second")
+            "timeZoneName" => .Some("time zone")
+            _ => .None
+        }
+        .Short => match code {
+            "era" => .Some("era")
+            "year" => .Some("yr.")
+            "quarter" => .Some("qtr.")
+            "month" => .Some("mo.")
+            "weekOfYear" => .Some("wk.")
+            "weekday" => .Some("day of wk.")
+            "day" => .Some("day")
+            "dayPeriod" => .Some("AM/PM")
+            "hour" => .Some("hr.")
+            "minute" => .Some("min.")
+            "second" => .Some("sec.")
+            "timeZoneName" => .Some("zone")
+            _ => .None
+        }
+        .Narrow => match code {
+            "era" => .Some("era")
+            "year" => .Some("yr")
+            "quarter" => .Some("qtr")
+            "month" => .Some("mo")
+            "weekOfYear" => .Some("wk")
+            "weekday" => .Some("day of wk.")
+            "day" => .Some("day")
+            "dayPeriod" => .Some("AM/PM")
+            "hour" => .Some("hr")
+            "minute" => .Some("min")
+            "second" => .Some("sec")
+            "timeZoneName" => .Some("zone")
+            _ => .None
+        }
+    }
+}
+
+priv fn dn_apply_fallback(hit: Option<str>, canonical_code: str, fallback: DisplayNamesFallback) -> Option<str> {
+    if hit.is_some() { return hit.clone() }
+    match fallback {
+        .Code => .Some(canonical_code.clone())
+        .None => .None
+    }
+}
+
+priv fn dn_lookup_language_or_dialect(
+    lang: str,
+    code: str,
+    style: DisplayNamesStyle,
+    fallback: DisplayNamesFallback,
+    use_dialect: bool,
+) -> Option<str> needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    let parsed: bintl.Locale = bintl.parse_locale(code)?
+    let canon: bintl.Locale = loc_canonicalize_locale(parsed)
+    let base_tag: str = canon.base_tag()
+
+    if use_dialect && (canon.script.is_some() || canon.territory.is_some()) {
+        if dn_lookup_with_style_fallback(lang, bintl.DISPLAY_DIALECT, base_tag, style) is .Some(name) {
+            return .Some(name)
+        }
+    }
+
+    let base_name: Option<str> = dn_lookup_with_style_fallback(lang, bintl.DISPLAY_LANGUAGE, canon.language, style)
+    if canon.script.is_none() && canon.territory.is_none() {
+        return dn_apply_fallback(base_name, base_tag, fallback)
+    }
+
+    let .Some(lang_label) = base_name else {
+        return dn_apply_fallback(.None, base_tag, fallback)
+    }
+    let quals: Vec<str> = []
+    if canon.script is .Some(sc) {
+        let sc_name: str = dn_lookup_with_style_fallback(lang, bintl.DISPLAY_SCRIPT, sc, style) ?? sc.clone()
+        quals.push(sc_name)
+    }
+    if canon.territory is .Some(tr) {
+        let tr_name: str = dn_lookup_with_style_fallback(lang, bintl.DISPLAY_REGION, tr, style) ?? tr.clone()
+        quals.push(tr_name)
+    }
+    let joined: str = std.text.join(quals, ", ")
+    .Some("$lang_label ($joined)")
+}
+
+/// ECMA-402 `Intl.DisplayNames.prototype.of(code)` supporting all 7 types × `Long|Short|Narrow`
+/// and `Code|None` fallback modes.
+pub fn DisplayNames.of(dn: DisplayNames, code: str) -> Option<str> needs { bintl.LocaleDataProvider } fails { bintl.IntlError } {
+    let trimmed: str = code.trim()
+    let lang: str = dn.locale.language
+    let territory: str = dn.locale.territory.clone() ?? ""
+    let style: DisplayNamesStyle = dn.options.style
+    let fb: DisplayNamesFallback = dn.options.fallback
+
+    match dn.options.kind {
+        .Language => dn_lookup_language_or_dialect(
+            lang,
+            trimmed,
+            style,
+            fb,
+            dn.options.language_display is .Dialect,
+        )?
+        .Dialect => dn_lookup_language_or_dialect(lang, trimmed, style, fb, true)?
+        .Region => {
+            let len: u64 = trimmed.len()
+            let ok_alpha2: bool = len == 2u64 && dn_all_alpha(trimmed)
+            let ok_m49: bool = len == 3u64 && dn_all_digit(trimmed)
+            if !ok_alpha2 && !ok_m49 {
+                fail .InvalidOptions("`$code` is not a valid region code")
+            }
+            let canon: str = dn_ascii_upper(trimmed)
+            let hit: Option<str> = dn_lookup_with_style_fallback(lang, bintl.DISPLAY_REGION, canon, style)
+            dn_apply_fallback(hit, canon, fb)
+        }
+        .Script => {
+            if trimmed.len() != 4u64 || !dn_all_alpha(trimmed) {
+                fail .InvalidOptions("`$code` is not a valid script code")
+            }
+            let canon: str = dn_ascii_title(trimmed)
+            let hit: Option<str> = dn_lookup_with_style_fallback(lang, bintl.DISPLAY_SCRIPT, canon, style)
+            dn_apply_fallback(hit, canon, fb)
+        }
+        .Currency => {
+            if trimmed.len() != 3u64 || !dn_all_alpha(trimmed) {
+                fail .InvalidCurrency(code.clone())
+            }
+            let canon: str = dn_ascii_upper(trimmed)
+            let hit: Option<str> = match style {
+                .Long => {
+                    let from_dn: Option<str> = dn_lookup_with_style_fallback(lang, bintl.DISPLAY_CURRENCY, canon, .Long)
+                    if from_dn.is_some() {
+                        from_dn
+                    } else {
+                        let from_cn: Option<str> = bintl.LocaleDataProvider.currency_name(lang, canon, 1u8)
+                        if from_cn.is_some() { from_cn } else { dn_fallback_currency_long(lang, canon) }
+                    }
+                }
+                .Short => {
+                    let from_dn: Option<str> = bintl.LocaleDataProvider.display_name(lang, bintl.DISPLAY_CURRENCY, canon, 1u8)
+                    if from_dn.is_some() {
+                        from_dn
+                    } else {
+                        let sym: str = bintl.LocaleDataProvider.currency_symbol(lang, territory, canon, false)
+                        if sym != canon {
+                            .Some(sym)
+                        } else {
+                            let from_cn: Option<str> = bintl.LocaleDataProvider.currency_name(lang, canon, 1u8)
+                            if from_cn.is_some() { from_cn } else { dn_fallback_currency_long(lang, canon) }
+                        }
+                    }
+                }
+                .Narrow => {
+                    let from_dn: Option<str> = bintl.LocaleDataProvider.display_name(lang, bintl.DISPLAY_CURRENCY, canon, 2u8)
+                    if from_dn.is_some() {
+                        from_dn
+                    } else {
+                        let sym: str = bintl.LocaleDataProvider.currency_symbol(lang, territory, canon, true)
+                        if sym != canon {
+                            .Some(sym)
+                        } else {
+                            let from_cn: Option<str> = bintl.LocaleDataProvider.currency_name(lang, canon, 1u8)
+                            if from_cn.is_some() { from_cn } else { dn_fallback_currency_long(lang, canon) }
+                        }
+                    }
+                }
+            }
+            dn_apply_fallback(hit, canon, fb)
+        }
+        .Calendar => {
+            let low: str = dn_ascii_lower(trimmed)
+            if !dn_valid_calendar_id(low) {
+                fail .InvalidOptions("`$code` is not a valid calendar code")
+            }
+            let canon: str = if low == "gregorian" {
+                "gregory"
+            } else if low == "ethiopic-amete-alem" {
+                "ethioaa"
+            } else {
+                low
+            }
+            let hit: Option<str> = dn_lookup_with_style_fallback(lang, bintl.DISPLAY_CALENDAR, canon, style)
+            let resolved: Option<str> = if hit.is_some() { hit } else { dn_fallback_calendar(lang, canon) }
+            dn_apply_fallback(resolved, canon, fb)
+        }
+        .DateTimeField => {
+            if !dn_is_valid_datetime_field(trimmed) {
+                fail .InvalidOptions("`$code` is not a valid dateTimeField")
+            }
+            let hit: Option<str> = dn_lookup_with_style_fallback(lang, bintl.DISPLAY_DATETIME_FIELD, trimmed, style)
+            let resolved: Option<str> = if hit.is_some() { hit } else { dn_fallback_datetime_field(lang, trimmed, style) }
+            dn_apply_fallback(resolved, trimmed, fb)
+        }
+    }
+}
