@@ -1,0 +1,16 @@
+/// Opt-in ECMA-402 formatting, collation, locale info, and UAX #29 segmentation addon for bintl.
+Package {
+    name: "bintl.ecma402"
+    version: "0.1.2"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "bintl" }
+        Dep { name: "nfd", source: .Git { url: "https://github.com/tedin7/blood-nfd.git", tag: "v0.3.0" } }
+    ]
+    test_deps: [
+        Dep { name: "bintl.calendars" }
+        Dep { name: "bintl.tz_full", caps: [.Fs, .Env] }
+        Dep { name: "bintl.locales_full" }
+    ]
+}

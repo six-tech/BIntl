@@ -102,7 +102,7 @@ pub fn RelativeTimeFormatter.new(
     locale: Locale,
     unit: RelativeTimeUnit,
     options: RelativeTimeOptions,
-) -> RelativeTimeFormatter fails { IntlError } {
+) -> RelativeTimeFormatter needs { LocaleDataProvider } fails { IntlError } {
     let num_opts: NumberOptions = NumberOptions {
         style: .Decimal
         minimum_integer_digits: 1u8
@@ -139,12 +139,12 @@ priv fn auto_offset(value: Number) -> Option<i8> {
 }
 
 /// Formats `value` units from now: future when non-negative, past when negative (incl. `-0`).
-pub fn RelativeTimeFormatter.format(fmt: RelativeTimeFormatter, value: Number) -> str {
+pub fn RelativeTimeFormatter.format(fmt: RelativeTimeFormatter, value: Number) -> str needs { LocaleDataProvider } {
     let unit_code: u8 = fmt.unit.to_code()
     let style_code: u8 = fmt.options.style.to_code()
     if fmt.options.numeric is .Auto {
         if auto_offset(value) is .Some(off) {
-            if relative_auto(fmt.lang, unit_code, style_code, off) is .Some(word) {
+            if LocaleDataProvider.relative_auto(fmt.lang, unit_code, style_code, off.to_i64()) is .Some(word) {
                 return word
             }
         }
@@ -153,6 +153,6 @@ pub fn RelativeTimeFormatter.format(fmt: RelativeTimeFormatter, value: Number) -
     let resolved: Number = fmt.num_fmt.resolve(value)
     let pcat: u8 = fmt.plural_rules.category(resolved).to_code()
     let num_str: str = fmt.num_fmt.format(value)
-    let pattern: str = relative_pattern(fmt.lang, unit_code, style_code, is_future, pcat)
+    let pattern: str = LocaleDataProvider.relative_pattern(fmt.lang, unit_code, style_code, is_future, pcat)
     pattern.replace("{0}", num_str)
 }

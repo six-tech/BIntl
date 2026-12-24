@@ -1,0 +1,12 @@
+/// Opt-in full IANA TZDB + system/Windows fallback time zone provider for bintl.
+Package {
+    name: "bintl.tz_full"
+    version: "0.1.2"
+    caps: [.Fs, .Env]
+    test_caps: [.Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "bintl" }
+        Dep { name: "bintl.tz", caps: [.Fs] }
+        Dep { name: "time", source: .Blood, caps: [.Fs] }
+    ]
+}

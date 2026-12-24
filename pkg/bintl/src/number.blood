@@ -656,7 +656,7 @@ pub struct NumberFormatter {
 }
 
 /// Creates a formatter for `locale` (honoring its `-u-nu-` numbering system extension).
-pub fn NumberFormatter.new(locale: Locale, options: NumberOptions) -> NumberFormatter fails { IntlError } {
+pub fn NumberFormatter.new(locale: Locale, options: NumberOptions) -> NumberFormatter needs { LocaleDataProvider } fails { IntlError } {
     if options.minimum_integer_digits > 100u8 {
         fail .InvalidOptions("more than 100 digits")
     }
@@ -667,17 +667,17 @@ pub fn NumberFormatter.new(locale: Locale, options: NumberOptions) -> NumberForm
     let cur_minor: u8 = 0u8
     if options.style is .Currency(code) {
         let iso: str = validate_currency_code(code)?
-        cur_minor = currency_minor_digits(iso)
-        cur_sym = currency_symbol(locale.language, territory, iso)
+        cur_minor = LocaleDataProvider.currency_minor_digits(iso)
+        cur_sym = LocaleDataProvider.currency_symbol(locale.language, territory, iso, false)
     }
-    let syms: NumberSymbols = number_symbols(locale.language, territory)
+    let syms: NumberSymbols = LocaleDataProvider.number_symbols(locale.language, territory)
     let active_nu: str = syms.default_nu.clone()
     if locale.u_extension("nu") is .Some(nu) {
-        if numbering_system_zero(nu).is_some() {
+        if LocaleDataProvider.numbering_system_zero(nu).is_some() {
             active_nu = nu
         }
     }
-    let zero_cp: u32 = numbering_system_zero(active_nu) ?? 0x0030u32
+    let zero_cp: u32 = LocaleDataProvider.numbering_system_zero(active_nu) ?? 0x0030u32
     let dec_sep: str = syms.decimal.clone()
     let grp_sep: str = syms.group.clone()
     if active_nu == "latn" && syms.default_nu == "arab" {

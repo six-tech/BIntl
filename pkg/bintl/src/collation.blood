@@ -59,9 +59,9 @@ pub struct Collator {
 }
 
 /// Creates a collator for `locale`; honors `-u-co-`, `-u-kn-`, and `-u-kf-` unless overridden.
-pub fn Collator.new(locale: Locale, options: CollatorOptions) -> Collator {
+pub fn Collator.new(locale: Locale, options: CollatorOptions) -> Collator needs { LocaleDataProvider } {
     let co: str = locale.u_extension("co") ?? ""
-    let tailoring: u8 = collation_tailoring(locale.language, co)
+    let tailoring: u8 = LocaleDataProvider.collation_tailoring(locale.language, co)
     let numeric: bool = options.numeric || match locale.u_extension("kn") {
         .Some(v) => v != "false"
         .None => false
@@ -89,15 +89,15 @@ priv enum KeyToken {
     Number(str)
 }
 
-priv fn push_cp_weight(mut out: Vec<KeyToken>, cp: u32, tailoring: u8) {
-    if collation_expansion(cp, tailoring) is .Some(pair) {
-        out.push(.Weight(collation_weight(pair.0, tailoring)))
-        out.push(.Weight(collation_weight(pair.1, tailoring)))
-    } else if is_variable_punct(cp) {
+priv fn push_cp_weight(mut out: Vec<KeyToken>, cp: u32, tailoring: u8) needs { LocaleDataProvider } {
+    if LocaleDataProvider.collation_expansion(cp, tailoring) is .Some(pair) {
+        out.push(.Weight(LocaleDataProvider.collation_weight(pair.0, tailoring)))
+        out.push(.Weight(LocaleDataProvider.collation_weight(pair.1, tailoring)))
+    } else if LocaleDataProvider.is_variable_punct(cp) {
         // Place non-ignored variable punctuation before digits and letters as in UCA.
         out.push(.Weight(CollationWeight { primary: 100u32 + cp, secondary: 0u16, tertiary: 0u8 }))
     } else {
-        out.push(.Weight(collation_weight(cp, tailoring)))
+        out.push(.Weight(LocaleDataProvider.collation_weight(cp, tailoring)))
     }
 }
 
@@ -113,14 +113,14 @@ priv fn strip_leading_zero_digits(s: str, start: u64, end: u64) -> str {
     out.to_str() catch { std.Malformed { .. } => "0" }
 }
 
-priv fn build_tokens(s: str, c: Collator) -> Vec<KeyToken> {
+priv fn build_tokens(s: str, c: Collator) -> Vec<KeyToken> needs { LocaleDataProvider } {
     let out: Vec<KeyToken> = []
     let len: u64 = s.len()
     let at: u64 = 0u64
     while at < len {
         let dec: std.text.Decoded = std.text.decode_char(s, at)
         let cp: u32 = dec.c
-        if c.ignore_punctuation && is_variable_punct(cp) {
+        if c.ignore_punctuation && LocaleDataProvider.is_variable_punct(cp) {
             at += dec.len
             continue
         }
@@ -215,46 +215,74 @@ priv fn compare_level_tertiary(ta: [KeyToken], tb: [KeyToken], upper_first: bool
     .Equal
 }
 
-/// Compares `a` against `b` using this collator's locale tailoring and options.
-pub fn Collator.compare(c: Collator, a: str, b: str) -> Ordering {
-    let ta: Vec<KeyToken> = build_tokens(a, c)
-    let tb: Vec<KeyToken> = build_tokens(b, c)
-    let p_ord: Ordering = compare_level_primary(ta.view_of(), tb.view_of())
+priv fn compare_tokens(c: Collator, ta: [KeyToken], tb: [KeyToken]) -> Ordering {
+    let p_ord: Ordering = compare_level_primary(ta, tb)
     if !(p_ord is .Equal) { return p_ord }
     match c.sensitivity {
         .Base => .Equal
-        .Accent => compare_level_secondary(ta.view_of(), tb.view_of())
-        .Case => compare_level_tertiary(ta.view_of(), tb.view_of(), c.upper_first)
+        .Accent => compare_level_secondary(ta, tb)
+        .Case => compare_level_tertiary(ta, tb, c.upper_first)
         .Variant => {
-            let s_ord: Ordering = compare_level_secondary(ta.view_of(), tb.view_of())
+            let s_ord: Ordering = compare_level_secondary(ta, tb)
             if !(s_ord is .Equal) { return s_ord }
-            compare_level_tertiary(ta.view_of(), tb.view_of(), c.upper_first)
+            compare_level_tertiary(ta, tb, c.upper_first)
         }
     }
 }
 
-/// Sorts `items` in place in the locale's order; equal items keep their original order.
-pub fn Collator.sort(c: Collator, mut items: Vec<str>) {
-    items.sort_by { a, b => c.compare(a, b) }
+/// Compares `a` against `b` using this collator's locale tailoring and options.
+pub fn Collator.compare(c: Collator, a: str, b: str) -> Ordering needs { LocaleDataProvider } {
+    let ta: Vec<KeyToken> = build_tokens(a, c)
+    let tb: Vec<KeyToken> = build_tokens(b, c)
+    compare_tokens(c, ta.view_of(), tb.view_of())
 }
 
-/// Sorts `items` in place by the text `key` extracts for each item; equal keys keep their
-/// original relative order.
-pub fn Collator.sort_by_key<T>(c: Collator, mut items: Vec<T>, key: T -> str) {
+/// Sorts `items` in place in the locale's order; equal items keep their original order.
+pub fn Collator.sort(c: Collator, mut items: Vec<str>) needs { LocaleDataProvider } {
     let n: u64 = items.len()
     if n < 2u64 { return }
-    let keys: Vec<str> = Vec.with_capacity<str>(n)
+    let tokens: Vec<Vec<KeyToken>> = Vec.with_capacity<Vec<KeyToken>>(n)
     let order: Vec<u64> = Vec.with_capacity<u64>(n)
     let cur_at: Vec<u64> = Vec.with_capacity<u64>(n)
     let where_is: Vec<u64> = Vec.with_capacity<u64>(n)
     for i in 0u64..n {
-        keys.push(key(items[i]))
+        tokens.push(build_tokens(items[i], c))
+        order.push(i)
+        cur_at.push(i)
+        where_is.push(i)
+    }
+    order.sort_by { a, b => compare_tokens(c, tokens[a].view_of(), tokens[b].view_of()) }
+    for new_pos in 0u64..n {
+        let want_orig: u64 = order[new_pos]
+        let from_pos: u64 = where_is[want_orig]
+        if from_pos != new_pos {
+            let displaced_orig: u64 = cur_at[new_pos]
+            items.swap(new_pos, from_pos)
+            cur_at[new_pos] = want_orig
+            cur_at[from_pos] = displaced_orig
+            where_is[want_orig] = new_pos
+            where_is[displaced_orig] = from_pos
+        }
+    }
+}
+
+/// Sorts `items` in place by the text `key` extracts for each item; equal keys keep their
+/// original relative order.
+pub fn Collator.sort_by_key<T>(c: Collator, mut items: Vec<T>, key: T -> str) needs { LocaleDataProvider } {
+    let n: u64 = items.len()
+    if n < 2u64 { return }
+    let tokens: Vec<Vec<KeyToken>> = Vec.with_capacity<Vec<KeyToken>>(n)
+    let order: Vec<u64> = Vec.with_capacity<u64>(n)
+    let cur_at: Vec<u64> = Vec.with_capacity<u64>(n)
+    let where_is: Vec<u64> = Vec.with_capacity<u64>(n)
+    for i in 0u64..n {
+        tokens.push(build_tokens(key(items[i]), c))
         order.push(i)
         cur_at.push(i)
         where_is.push(i)
     }
     // `std.Vec.sort_by` is stable, so equal keys preserve original index order.
-    order.sort_by { a, b => c.compare(keys[a], keys[b]) }
+    order.sort_by { a, b => compare_tokens(c, tokens[a].view_of(), tokens[b].view_of()) }
     for new_pos in 0u64..n {
         let want_orig: u64 = order[new_pos]
         let from_pos: u64 = where_is[want_orig]

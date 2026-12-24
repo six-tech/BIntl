@@ -46,9 +46,9 @@ pub struct ListFormatter {
 }
 
 /// Creates a list formatter for `locale`.
-pub fn ListFormatter.new(locale: Locale, list_type: ListType, style: ListStyle) -> ListFormatter {
+pub fn ListFormatter.new(locale: Locale, list_type: ListType, style: ListStyle) -> ListFormatter needs { LocaleDataProvider } {
     let territory: str = locale.territory.clone() ?? ""
-    let pattern: ListPattern = list_pattern(locale.language, territory, list_type.to_code(), style.to_code())
+    let pattern: ListPattern = LocaleDataProvider.list_pattern(locale.language, territory, list_type.to_code(), style.to_code())
     ListFormatter {
         lang: locale.language.clone()
         list_type: list_type

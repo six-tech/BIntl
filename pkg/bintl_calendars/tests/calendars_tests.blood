@@ -1,6 +1,6 @@
 namespace bintl_calendars
 
-priv fn fmt_cal(tag: str, options: bintl.DateTimeOptions, value: bintl.DateTime) -> str needs { bintl.CalendarSystem } fails { bintl.IntlError } {
+priv fn fmt_cal(tag: str, options: bintl.DateTimeOptions, value: bintl.DateTime) -> str needs { bintl.CalendarSystem, bintl.LocaleDataProvider } fails { bintl.IntlError } {
     bintl.DateTimeFormatter.new(bintl.parse_locale(tag)?, options)?.format(value)?
 }
 
@@ -9,7 +9,7 @@ priv fn moment() -> bintl.DateTime fails { bintl.IntlError } {
 }
 
 test "other calendars" {
-    provide { NonGregorianCalendars } {
+    provide { NonGregorianCalendars, bintl.LocaleDataProvider.Core } {
         let m: bintl.DateTime = moment()?
         // Thai uses the Buddhist era (2026 + 543 = 2569).
         assert fmt_cal("th-TH", bintl.DateTimeOptions.date(.Long), m)?.contains("2569")
@@ -51,7 +51,7 @@ test "persian and japanese era conversions" {
     assert heisei.name_ja == "平成"
     assert hy == 31i32
 
-    provide { NonGregorianCalendars } {
+    provide { NonGregorianCalendars, bintl.LocaleDataProvider.Core } {
         let greg: str = fmt_cal("th-TH-u-ca-gregory", bintl.DateTimeOptions.date(.Long), moment()?)?
         assert greg.contains("2026")
         let time_only: str = fmt_cal("th-TH", bintl.DateTimeOptions.time(.Short), moment()?)?

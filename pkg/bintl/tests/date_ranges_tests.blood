@@ -1,6 +1,6 @@
 namespace bintl
 
-priv fn fmt_range(tag: str, options: DateTimeOptions, start: DateTime, end: DateTime) -> str needs { CalendarSystem } fails { IntlError } {
+priv fn fmt_range(tag: str, options: DateTimeOptions, start: DateTime, end: DateTime) -> str needs { CalendarSystem, LocaleDataProvider } fails { IntlError } {
     DateRangeFormatter.new(parse_locale(tag)?, options)?.format(start, end)?
 }
 
@@ -9,7 +9,7 @@ priv fn mk_date(year: i32, month: u8, day: u8) -> DateTime fails { IntlError } {
 }
 
 test "ends with the locales separator" {
-    provide { GregorianCalendar } {
+    provide { BIntlCore } {
         let medium: DateTimeOptions = DateTimeOptions.date(.Medium)
         let long: DateTimeOptions = DateTimeOptions.date(.Long)
         assert fmt_range("en-US", medium, mk_date(2026i32, 10u8, 27u8)?, mk_date(2026i32, 10u8, 30u8)?)? == "Oct 27, 2026\u{2009}–\u{2009}Oct 30, 2026"
@@ -21,7 +21,7 @@ test "ends with the locales separator" {
 }
 
 test "times of day" {
-    provide { GregorianCalendar } {
+    provide { BIntlCore } {
         let start: DateTime = DateTime.new(2026i32, 10u8, 27u8, 9u8, 5u8, 0u8)?
         let end: DateTime = DateTime.new(2026i32, 10u8, 27u8, 17u8, 30u8, 0u8)?
         assert fmt_range("en-US", DateTimeOptions.time(.Short), start, end)? == "9:05\u{202f}AM\u{2009}–\u{2009}5:30\u{202f}PM"
@@ -32,7 +32,7 @@ test "times of day" {
 }
 
 test "ends that show the same are one" {
-    provide { GregorianCalendar } {
+    provide { BIntlCore } {
         let start: DateTime = DateTime.new(2026i32, 10u8, 27u8, 9u8, 5u8, 0u8)?
         let later: DateTime = DateTime.new(2026i32, 10u8, 27u8, 17u8, 30u8, 0u8)?
         assert fmt_range("en-US", DateTimeOptions.date(.Long), start, later)? == "October 27, 2026"
@@ -55,7 +55,7 @@ test "ends that show the same are one" {
 }
 
 test "every field set and length formats" {
-    provide { GregorianCalendar } {
+    provide { BIntlCore } {
         let fields: [Option<DateFields>; 11] = [
             .Some(.Day),
             .Some(.MonthDay),

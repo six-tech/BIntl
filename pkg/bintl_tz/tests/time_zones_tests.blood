@@ -36,7 +36,7 @@ test "milliseconds since the epoch are instants too" {
 }
 
 test "a zoned instant formats as its wall time" {
-    provide { bintl.GregorianCalendar } {
+    provide { bintl.BIntlCore } {
         let local: bintl.DateTime = from_instant("2026-11-02T09:30:00Z", "Europe/Zagreb")?
         let formatter: bintl.DateTimeFormatter = bintl.DateTimeFormatter.new(
             bintl.parse_locale("hr")?,
@@ -61,4 +61,96 @@ test "a wall time or an unknown zone is refused" {
 test "tz doctest" {
     let local: bintl.DateTime = from_instant("2026-11-02T09:30:00Z", "Europe/Zagreb")?
     assert (local.hour, local.minute) == (10u8, 30u8)
+}
+
+test "core16 time zone provider resolves dst and fixed offsets" {
+    provide { bintl.GregorianCalendar, bintl.LocaleDataProvider.Core, TimeZoneProvider.Core16 } {
+        assert bintl.TimeZoneProvider.supported_time_zones().len() == 16u64
+        assert bintl.TimeZoneProvider.canonicalize_zone("europe/zagreb")? == "Europe/Zagreb"
+        assert bintl.TimeZoneProvider.local_time_zone() == "UTC"
+
+        let winter: bintl.DateTime = bintl.DateTime.from_instant_in_zone("2026-11-02T09:30:00Z", "Europe/Zagreb")?
+        assert_wall(winter, 2026i32, 11u8, 2u8, 10u8, 30u8, 0u8)
+        let summer: bintl.DateTime = bintl.DateTime.from_instant_in_zone("2026-07-01T09:30:00Z", "Europe/Zagreb")?
+        assert_wall(summer, 2026i32, 7u8, 1u8, 11u8, 30u8, 0u8)
+
+        // Fixed offsets and POSIX-inverted Etc/GMT±* via Core16.
+        let minus_u2212: bintl.DateTime = bintl.DateTime.from_instant_in_zone("2026-11-02 09:30:00Z", "−05:30")?
+        assert_wall(minus_u2212, 2026i32, 11u8, 2u8, 4u8, 0u8, 0u8)
+        let gmt_1030: bintl.DateTime = bintl.DateTime.from_instant_in_zone("2026-11-02T00:00:00Z", "GMT+10:30")?
+        assert_wall(gmt_1030, 2026i32, 11u8, 2u8, 10u8, 30u8, 0u8)
+        let etc_plus5: bintl.DateTime = bintl.DateTime.from_instant_in_zone("2026-11-02T10:00:00Z", "Etc/GMT+5")?
+        assert_wall(etc_plus5, 2026i32, 11u8, 2u8, 5u8, 0u8, 0u8)
+        let etc_minus9: bintl.DateTime = bintl.DateTime.from_instant_in_zone("2026-11-02T10:00:00Z", "Etc/GMT-9")?
+        assert_wall(etc_minus9, 2026i32, 11u8, 2u8, 19u8, 0u8, 0u8)
+
+        assert (try bintl.TimeZoneProvider.resolve_offset("Europe/Atlantis", 0i64)).is_err()
+    }
+}
+
+test "from_blobs time zone provider uses caller supplied tzif blobs" {
+    let blobs: Map<str, Vec<u8>> = Map.new()
+    if embedded_tzif("Asia/Tokyo") is .Some(jp_blob) {
+        blobs.insert("Custom/NeoTokyo", move jp_blob)
+    }
+    if embedded_tzif("Europe/Zagreb") is .Some(hr_blob) {
+        blobs.insert("Custom/Adria", move hr_blob)
+    }
+    provide { bintl.GregorianCalendar, bintl.LocaleDataProvider.Core, TimeZoneProvider.FromBlobs(blobs) } {
+        assert bintl.TimeZoneProvider.supported_time_zones() == ["Custom/Adria", "Custom/NeoTokyo"]
+        assert bintl.TimeZoneProvider.canonicalize_zone("custom/neotokyo")? == "Custom/NeoTokyo"
+        let jp: bintl.DateTime = bintl.DateTime.from_unix_millis_in_zone(0i64, "Custom/NeoTokyo")?
+        assert_wall(jp, 1970i32, 1u8, 1u8, 9u8, 0u8, 0u8)
+        let hr_summer: bintl.DateTime = bintl.DateTime.from_instant_in_zone("2026-07-01T09:30:00Z", "Custom/Adria")?
+        assert_wall(hr_summer, 2026i32, 7u8, 1u8, 11u8, 30u8, 0u8)
+        // Non-included Core16 zone is rejected; fixed offsets still work.
+        assert (try bintl.TimeZoneProvider.resolve_offset("America/New_York", 0i64)).is_err()
+        let fixed: bintl.ZoneOffsetInfo = bintl.TimeZoneProvider.resolve_offset("−05:30", 0i64)?
+        assert fixed.offset_secs == -19800i32
+    }
+}
+
+test "parse_fixed_offset_zone covers edge formats and posix sign inversion" {
+    let .Some(utc) = parse_fixed_offset_zone("UTC") else { assert false; return }
+    assert utc.offset_secs == 0i32
+    let .Some(z) = parse_fixed_offset_zone("Z") else { assert false; return }
+    assert z.offset_secs == 0i32
+    let .Some(etc_utc) = parse_fixed_offset_zone("Etc/UTC") else { assert false; return }
+    assert etc_utc.offset_secs == 0i32
+    let .Some(etc_gmt) = parse_fixed_offset_zone("Etc/GMT") else { assert false; return }
+    assert etc_gmt.offset_secs == 0i32
+
+    // POSIX inverted signs: Etc/GMT+5 => -05:00, Etc/GMT-9 => +09:00, Etc/GMT-14 => +14:00, Etc/GMT+12 => -12:00.
+    let .Some(p5) = parse_fixed_offset_zone("Etc/GMT+5") else { assert false; return }
+    assert p5.offset_secs == -18000i32
+    let .Some(m9) = parse_fixed_offset_zone("Etc/GMT-9") else { assert false; return }
+    assert m9.offset_secs == 32400i32
+    let .Some(m14) = parse_fixed_offset_zone("Etc/GMT-14") else { assert false; return }
+    assert m14.offset_secs == 50400i32
+    let .Some(p12) = parse_fixed_offset_zone("Etc/GMT+12") else { assert false; return }
+    assert p12.offset_secs == -43200i32
+    // Out-of-range Etc/GMT rejected.
+    assert parse_fixed_offset_zone("Etc/GMT+13").is_none()
+    assert parse_fixed_offset_zone("Etc/GMT-15").is_none()
+    assert parse_fixed_offset_zone("Etc/GMT+05").is_none()
+
+    // Fixed offsets: ±HH:MM, ±HH:MM:SS, ±HHMM, GMT±H[:MM], and Unicode minus U+2212.
+    let .Some(u2212) = parse_fixed_offset_zone("−05:30") else { assert false; return }
+    assert u2212.offset_secs == -19800i32
+    let .Some(hhmm) = parse_fixed_offset_zone("+0530") else { assert false; return }
+    assert hhmm.offset_secs == 19800i32
+    let .Some(hhmmss) = parse_fixed_offset_zone("-01:02:03") else { assert false; return }
+    assert hhmmss.offset_secs == -3723i32
+    let .Some(gmt_plus) = parse_fixed_offset_zone("GMT+10:30") else { assert false; return }
+    assert gmt_plus.offset_secs == 37800i32
+    let .Some(gmt_short) = parse_fixed_offset_zone("GMT−4") else { assert false; return }
+    assert gmt_short.offset_secs == -14400i32
+    let .Some(hh_only) = parse_fixed_offset_zone("+08") else { assert false; return }
+    assert hh_only.offset_secs == 28800i32
+
+    // Invalid formats rejected.
+    assert parse_fixed_offset_zone("").is_none()
+    assert parse_fixed_offset_zone("+24:00").is_none()
+    assert parse_fixed_offset_zone("+05:60").is_none()
+    assert parse_fixed_offset_zone("Europe/Zagreb").is_none()
 }

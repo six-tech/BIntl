@@ -1,12 +1,20 @@
 Lock {
   deps: [
     LockedDep {
+      name: "nfd"
+      url: "https://github.com/tedin7/blood-nfd.git"
+      version: "0.3.0"
+      ref: "refs/tags/v0.3.0"
+      commit: "60fc7aee242577ae9a411294793c2f2e32a95b7f"
+      hash: "blake3:087f3580d9f724bbc1dcf1b907ba490c8803d51bf308056be781fcd8205cff1f"
+    }
+    LockedDep {
       name: "time"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.19"
-      commit: "2d107f137191b2c89b36998034017627a48fbf34"
-      hash: "blake3:07e6293ec9289118054395332d7b0760185d79afdc1d9863e5a6e4c80a34a4ea"
+      ref: "refs/tags/v0.0.22"
+      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
+      hash: "blake3:e223b17873ef3d8029ea9c2bcc2d709a24d3201894f665104f9e7ce1397646f4"
       path: "pkg/time"
       caps: [.Fs]
     }

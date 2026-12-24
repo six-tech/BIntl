@@ -42,8 +42,8 @@ pub fn Locale.u_extension(loc: Locale, key: str) -> Option<str> {
     .None
 }
 
-/// Formats the locale in canonical BCP 47 form.
-pub fn Locale.to_str(loc: Locale) -> str {
+/// Formats the base locale tag (`language[-Script][-Territory]`) without `-u-` extensions.
+pub fn Locale.base_tag(loc: Locale) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_str(loc.language)
     if loc.script is .Some(sc) {
@@ -54,6 +54,13 @@ pub fn Locale.to_str(loc: Locale) -> str {
         out.push_byte('-')
         out.push_str(tr)
     }
+    out.to_str() catch { std.Malformed { .. } => loc.language.clone() }
+}
+
+/// Formats the locale in canonical BCP 47 form.
+pub fn Locale.to_str(loc: Locale) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(loc.base_tag())
     if !loc.u_extensions.is_empty() {
         out.push_str("-u")
         for pair in loc.u_extensions {
@@ -319,20 +326,20 @@ pub fn parse_locale(tag: str) -> Locale fails { IntlError } {
     }
 }
 
-priv fn locale_likely_script(loc: Locale) -> Option<str> {
+priv fn locale_likely_script(loc: Locale) -> Option<str> needs { LocaleDataProvider } {
     if loc.script.is_some() {
         return loc.script.clone()
     }
     let tr: str = loc.territory.clone() ?? ""
-    likely_script(loc.language, tr)
+    LocaleDataProvider.likely_script(loc.language, tr)
 }
 
 /// The direction `locale`'s script is written in, from its likely script when the tag names
 /// none (`ar` is written in Arabic script, so right to left). Unknown languages are left to
 /// right.
-pub fn direction(locale: Locale) -> Direction {
+pub fn direction(locale: Locale) -> Direction needs { LocaleDataProvider } {
     if locale_likely_script(locale) is .Some(sc) {
-        if is_rtl_script(sc) { return .Rtl }
+        if LocaleDataProvider.is_rtl_script(sc) { return .Rtl }
     }
     .Ltr
 }
@@ -387,7 +394,7 @@ priv fn parse_parent_triple(tag: str) -> (str, Option<str>, Option<str>) {
 /// likely script, and (where the step still has one) territory match. At a step without a
 /// territory, an available locale without one is preferred over regional ones. Unicode
 /// `-u-` extensions of the matching requested locale are preserved on the result.
-pub fn negotiate(requested: [Locale], available: [Locale], default: Locale) -> Locale {
+pub fn negotiate(requested: [Locale], available: [Locale], default: Locale) -> Locale needs { LocaleDataProvider } {
     let scripts: Vec<Option<str>> = Vec.with_capacity<Option<str>>(available.len())
     for cand in available {
         scripts.push(locale_likely_script(cand))
@@ -442,7 +449,7 @@ pub fn negotiate(requested: [Locale], available: [Locale], default: Locale) -> L
             }
 
             let key: str = step_key(cur_lang, cur_script, cur_territory)
-            if parent_locale_override(key) is .Some(parent) {
+            if LocaleDataProvider.parent_locale_override(key) is .Some(parent) {
                 let next: (str, Option<str>, Option<str>) = parse_parent_triple(parent)
                 cur_lang = next.0
                 cur_script = next.1

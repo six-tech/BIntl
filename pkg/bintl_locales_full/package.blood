@@ -1,0 +1,10 @@
+/// Opt-in ~150-locale CLDR 49 compressed data pack and `LocaleDataProvider` for bintl.
+Package {
+    name: "bintl.locales_full"
+    version: "0.1.2"
+    caps: []
+    test_caps: [.Fs, .Env, .Stdio]
+    deps: [
+        Dep { name: "bintl" }
+    ]
+}

@@ -1,0 +1,543 @@
+namespace bintl_ecma402
+
+/// Source role of a part emitted by `format_range_to_parts`.
+@derive(Copy, Eq)
+pub enum RangeSource {
+    /// Part shared across both ends of the formatted range (`"shared"`).
+    Shared
+    /// Part belonging to the start value of the range (`"startRange"`).
+    StartRange
+    /// Part belonging to the end value of the range (`"endRange"`).
+    EndRange
+}
+
+/// Canonical ECMA-402 string name for a `RangeSource`.
+pub fn RangeSource.as_str(s: RangeSource) -> str {
+    match s {
+        .Shared => "shared"
+        .StartRange => "startRange"
+        .EndRange => "endRange"
+    }
+}
+
+impl std.Show for RangeSource {
+    pub fn show(s: RangeSource, mut out: str) {
+        out.push(s.as_str())
+    }
+}
+
+/// Closed ECMA-402 `formatToParts` part kind covering `NumberFormat`, `DateTimeFormat`,
+/// `RelativeTimeFormat`, `ListFormat`, and `DurationFormat`.
+@derive(Copy, Eq)
+pub enum PartKind {
+    Literal
+    Nan
+    Infinity
+    MinusSign
+    PlusSign
+    ApproximatelySign
+    Integer
+    Group
+    Decimal
+    Fraction
+    PercentSign
+    Currency
+    Compact
+    ExponentSeparator
+    ExponentMinusSign
+    ExponentInteger
+    Unit
+    Era
+    Year
+    RelatedYear
+    YearName
+    Month
+    Day
+    Weekday
+    DayPeriod
+    Hour
+    Minute
+    Second
+    FractionalSecond
+    TimeZoneName
+    Unknown
+    Element
+}
+
+/// Canonical ECMA-402 `"type"` string for `PartKind`.
+pub fn PartKind.as_str(k: PartKind) -> str {
+    match k {
+        .Literal => "literal"
+        .Nan => "nan"
+        .Infinity => "infinity"
+        .MinusSign => "minusSign"
+        .PlusSign => "plusSign"
+        .ApproximatelySign => "approximatelySign"
+        .Integer => "integer"
+        .Group => "group"
+        .Decimal => "decimal"
+        .Fraction => "fraction"
+        .PercentSign => "percentSign"
+        .Currency => "currency"
+        .Compact => "compact"
+        .ExponentSeparator => "exponentSeparator"
+        .ExponentMinusSign => "exponentMinusSign"
+        .ExponentInteger => "exponentInteger"
+        .Unit => "unit"
+        .Era => "era"
+        .Year => "year"
+        .RelatedYear => "relatedYear"
+        .YearName => "yearName"
+        .Month => "month"
+        .Day => "day"
+        .Weekday => "weekday"
+        .DayPeriod => "dayPeriod"
+        .Hour => "hour"
+        .Minute => "minute"
+        .Second => "second"
+        .FractionalSecond => "fractionalSecond"
+        .TimeZoneName => "timeZoneName"
+        .Unknown => "unknown"
+        .Element => "element"
+    }
+}
+
+impl std.Show for PartKind {
+    pub fn show(k: PartKind, mut out: str) {
+        out.push(k.as_str())
+    }
+}
+
+/// A single structured token returned by ECMA-402 `format_to_parts` / `format_range_to_parts`.
+@derive(Eq)
+pub struct FormatPart {
+    pub kind: PartKind
+    pub value: str
+    /// Optional unit tag (populated by `RelativeTimeFormat` and `DurationFormat` on non-literal parts).
+    pub unit: Option<str> = .None
+    /// Optional range provenance (populated by `format_range_to_parts`).
+    pub source: Option<RangeSource> = .None
+}
+
+/// Creates a plain `FormatPart` with no `unit` or `source`.
+pub fn FormatPart.new(kind: PartKind, value: str) -> FormatPart {
+    FormatPart {
+        kind: kind
+        value: value.clone()
+        unit: .None
+        source: .None
+    }
+}
+
+/// Creates a `.Literal` `FormatPart`.
+pub fn FormatPart.literal(value: str) -> FormatPart {
+    FormatPart {
+        kind: .Literal
+        value: value.clone()
+        unit: .None
+        source: .None
+    }
+}
+
+/// Creates a `FormatPart` tagged with a `unit` name.
+pub fn FormatPart.with_unit(kind: PartKind, value: str, unit: str) -> FormatPart {
+    FormatPart {
+        kind: kind
+        value: value.clone()
+        unit: .Some(unit.clone())
+        source: .None
+    }
+}
+
+/// Creates a `FormatPart` tagged with a `RangeSource`.
+pub fn FormatPart.with_source(kind: PartKind, value: str, source: RangeSource) -> FormatPart {
+    FormatPart {
+        kind: kind
+        value: value.clone()
+        unit: .None
+        source: .Some(source)
+    }
+}
+
+/// Joins `parts` into a single formatted string (`format()` is derived from `format_to_parts()`).
+pub fn parts_to_str(parts: [FormatPart]) -> str {
+    let out: str = ""
+    for p in parts {
+        out.push(p.value)
+    }
+    out
+}
+
+/// All 9 ECMA-402 rounding modes.
+@derive(Copy, Eq)
+pub enum RoundingMode {
+    Ceil
+    Floor
+    Expand
+    Trunc
+    HalfCeil
+    HalfFloor
+    HalfExpand
+    HalfTrunc
+    HalfEven
+}
+
+/// Canonical ECMA-402 string name for `RoundingMode`.
+pub fn RoundingMode.as_str(m: RoundingMode) -> str {
+    match m {
+        .Ceil => "ceil"
+        .Floor => "floor"
+        .Expand => "expand"
+        .Trunc => "trunc"
+        .HalfCeil => "halfCeil"
+        .HalfFloor => "halfFloor"
+        .HalfExpand => "halfExpand"
+        .HalfTrunc => "halfTrunc"
+        .HalfEven => "halfEven"
+    }
+}
+
+/// Parses an ECMA-402 `roundingMode` option string.
+pub fn RoundingMode.parse(text: str) -> RoundingMode fails { bintl.IntlError } {
+    match text {
+        "ceil" => .Ceil
+        "floor" => .Floor
+        "expand" => .Expand
+        "trunc" => .Trunc
+        "halfCeil" => .HalfCeil
+        "halfFloor" => .HalfFloor
+        "halfExpand" => .HalfExpand
+        "halfTrunc" => .HalfTrunc
+        "halfEven" => .HalfEven
+        _ => fail .InvalidOptions("`$text` is not a valid roundingMode")
+    }
+}
+
+impl std.Show for RoundingMode {
+    pub fn show(m: RoundingMode, mut out: str) {
+        out.push(m.as_str())
+    }
+}
+
+/// ECMA-402 `roundingPriority` conflict resolution between fraction and significant digits.
+@derive(Copy, Eq)
+pub enum RoundingPriority {
+    Auto
+    MorePrecision
+    LessPrecision
+}
+
+/// Canonical ECMA-402 string name for `RoundingPriority`.
+pub fn RoundingPriority.as_str(p: RoundingPriority) -> str {
+    match p {
+        .Auto => "auto"
+        .MorePrecision => "morePrecision"
+        .LessPrecision => "lessPrecision"
+    }
+}
+
+/// Parses an ECMA-402 `roundingPriority` option string.
+pub fn RoundingPriority.parse(text: str) -> RoundingPriority fails { bintl.IntlError } {
+    match text {
+        "auto" => .Auto
+        "morePrecision" => .MorePrecision
+        "lessPrecision" => .LessPrecision
+        _ => fail .InvalidOptions("`$text` is not a valid roundingPriority")
+    }
+}
+
+impl std.Show for RoundingPriority {
+    pub fn show(p: RoundingPriority, mut out: str) {
+        out.push(p.as_str())
+    }
+}
+
+/// ECMA-402 `trailingZeroDisplay` option.
+@derive(Copy, Eq)
+pub enum TrailingZeroDisplay {
+    Auto
+    StripIfInteger
+}
+
+/// Canonical ECMA-402 string name for `TrailingZeroDisplay`.
+pub fn TrailingZeroDisplay.as_str(t: TrailingZeroDisplay) -> str {
+    match t {
+        .Auto => "auto"
+        .StripIfInteger => "stripIfInteger"
+    }
+}
+
+/// Parses an ECMA-402 `trailingZeroDisplay` option string.
+pub fn TrailingZeroDisplay.parse(text: str) -> TrailingZeroDisplay fails { bintl.IntlError } {
+    match text {
+        "auto" => .Auto
+        "stripIfInteger" => .StripIfInteger
+        _ => fail .InvalidOptions("`$text` is not a valid trailingZeroDisplay")
+    }
+}
+
+impl std.Show for TrailingZeroDisplay {
+    pub fn show(t: TrailingZeroDisplay, mut out: str) {
+        out.push(t.as_str())
+    }
+}
+
+/// ECMA-402 `useGrouping` option.
+@derive(Copy, Eq)
+pub enum GroupingMode {
+    Always
+    Auto
+    Min2
+    False
+}
+
+/// Canonical ECMA-402 string name for `GroupingMode`.
+pub fn GroupingMode.as_str(g: GroupingMode) -> str {
+    match g {
+        .Always => "always"
+        .Auto => "auto"
+        .Min2 => "min2"
+        .False => "false"
+    }
+}
+
+/// Parses an ECMA-402 `useGrouping` option string.
+pub fn GroupingMode.parse(text: str) -> GroupingMode fails { bintl.IntlError } {
+    match text {
+        "always" => .Always
+        "auto" => .Auto
+        "min2" => .Min2
+        "false" => .False
+        _ => fail .InvalidOptions("`$text` is not a valid useGrouping value")
+    }
+}
+
+impl std.Show for GroupingMode {
+    pub fn show(g: GroupingMode, mut out: str) {
+        out.push(g.as_str())
+    }
+}
+
+/// ECMA-402 `NumberFormat` `notation` option.
+@derive(Copy, Eq)
+pub enum Notation {
+    Standard
+    Scientific
+    Engineering
+    Compact
+}
+
+/// Canonical ECMA-402 string name for `Notation`.
+pub fn Notation.as_str(n: Notation) -> str {
+    match n {
+        .Standard => "standard"
+        .Scientific => "scientific"
+        .Engineering => "engineering"
+        .Compact => "compact"
+    }
+}
+
+/// Parses an ECMA-402 `notation` option string.
+pub fn Notation.parse(text: str) -> Notation fails { bintl.IntlError } {
+    match text {
+        "standard" => .Standard
+        "scientific" => .Scientific
+        "engineering" => .Engineering
+        "compact" => .Compact
+        _ => fail .InvalidOptions("`$text` is not a valid notation")
+    }
+}
+
+impl std.Show for Notation {
+    pub fn show(n: Notation, mut out: str) {
+        out.push(n.as_str())
+    }
+}
+
+/// ECMA-402 `currencyDisplay` option.
+@derive(Copy, Eq)
+pub enum CurrencyDisplay {
+    Symbol
+    NarrowSymbol
+    Code
+    Name
+}
+
+/// Canonical ECMA-402 string name for `CurrencyDisplay`.
+pub fn CurrencyDisplay.as_str(d: CurrencyDisplay) -> str {
+    match d {
+        .Symbol => "symbol"
+        .NarrowSymbol => "narrowSymbol"
+        .Code => "code"
+        .Name => "name"
+    }
+}
+
+/// Parses an ECMA-402 `currencyDisplay` option string.
+pub fn CurrencyDisplay.parse(text: str) -> CurrencyDisplay fails { bintl.IntlError } {
+    match text {
+        "symbol" => .Symbol
+        "narrowSymbol" => .NarrowSymbol
+        "code" => .Code
+        "name" => .Name
+        _ => fail .InvalidOptions("`$text` is not a valid currencyDisplay")
+    }
+}
+
+impl std.Show for CurrencyDisplay {
+    pub fn show(d: CurrencyDisplay, mut out: str) {
+        out.push(d.as_str())
+    }
+}
+
+/// ECMA-402 `currencySign` option.
+@derive(Copy, Eq)
+pub enum CurrencySign {
+    Standard
+    Accounting
+}
+
+/// Canonical ECMA-402 string name for `CurrencySign`.
+pub fn CurrencySign.as_str(s: CurrencySign) -> str {
+    match s {
+        .Standard => "standard"
+        .Accounting => "accounting"
+    }
+}
+
+/// Parses an ECMA-402 `currencySign` option string.
+pub fn CurrencySign.parse(text: str) -> CurrencySign fails { bintl.IntlError } {
+    match text {
+        "standard" => .Standard
+        "accounting" => .Accounting
+        _ => fail .InvalidOptions("`$text` is not a valid currencySign")
+    }
+}
+
+impl std.Show for CurrencySign {
+    pub fn show(s: CurrencySign, mut out: str) {
+        out.push(s.as_str())
+    }
+}
+
+/// All 6 ECMA-402 `timeZoneName` display styles.
+@derive(Copy, Eq)
+pub enum ZoneNameStyle {
+    Short
+    Long
+    ShortOffset
+    LongOffset
+    ShortGeneric
+    LongGeneric
+}
+
+/// Canonical ECMA-402 string name for `ZoneNameStyle`.
+pub fn ZoneNameStyle.as_str(z: ZoneNameStyle) -> str {
+    match z {
+        .Short => "short"
+        .Long => "long"
+        .ShortOffset => "shortOffset"
+        .LongOffset => "longOffset"
+        .ShortGeneric => "shortGeneric"
+        .LongGeneric => "longGeneric"
+    }
+}
+
+/// Parses an ECMA-402 `timeZoneName` option string.
+pub fn ZoneNameStyle.parse(text: str) -> ZoneNameStyle fails { bintl.IntlError } {
+    match text {
+        "short" => .Short
+        "long" => .Long
+        "shortOffset" => .ShortOffset
+        "longOffset" => .LongOffset
+        "shortGeneric" => .ShortGeneric
+        "longGeneric" => .LongGeneric
+        _ => fail .InvalidOptions("`$text` is not a valid timeZoneName")
+    }
+}
+
+impl std.Show for ZoneNameStyle {
+    pub fn show(z: ZoneNameStyle, mut out: str) {
+        out.push(z.as_str())
+    }
+}
+
+/// All 4 ECMA-402 `hourCycle` values (preserving distinct `H24` where midnight renders as `24`).
+@derive(Copy, Eq)
+pub enum EcmaHourCycle {
+    H11
+    H12
+    H23
+    H24
+}
+
+/// Canonical ECMA-402 string name for `EcmaHourCycle`.
+pub fn EcmaHourCycle.as_str(hc: EcmaHourCycle) -> str {
+    match hc {
+        .H11 => "h11"
+        .H12 => "h12"
+        .H23 => "h23"
+        .H24 => "h24"
+    }
+}
+
+/// Parses an ECMA-402 `hourCycle` option string.
+pub fn EcmaHourCycle.parse(text: str) -> EcmaHourCycle fails { bintl.IntlError } {
+    match text {
+        "h11" => .H11
+        "h12" => .H12
+        "h23" => .H23
+        "h24" => .H24
+        _ => fail .InvalidOptions("`$text` is not a valid hourCycle")
+    }
+}
+
+impl std.Show for EcmaHourCycle {
+    pub fn show(hc: EcmaHourCycle, mut out: str) {
+        out.push(hc.as_str())
+    }
+}
+
+/// UAX #29 segmentation granularity for `Intl.Segmenter`.
+@derive(Copy, Eq)
+pub enum SegmentGranularity {
+    Grapheme
+    Word
+    Sentence
+}
+
+/// Canonical ECMA-402 string name for `SegmentGranularity`.
+pub fn SegmentGranularity.as_str(g: SegmentGranularity) -> str {
+    match g {
+        .Grapheme => "grapheme"
+        .Word => "word"
+        .Sentence => "sentence"
+    }
+}
+
+/// Parses an ECMA-402 `Segmenter` `granularity` option string.
+pub fn SegmentGranularity.parse(text: str) -> SegmentGranularity fails { bintl.IntlError } {
+    match text {
+        "grapheme" => .Grapheme
+        "word" => .Word
+        "sentence" => .Sentence
+        _ => fail .InvalidOptions("`$text` is not a valid granularity")
+    }
+}
+
+impl std.Show for SegmentGranularity {
+    pub fn show(g: SegmentGranularity, mut out: str) {
+        out.push(g.as_str())
+    }
+}
+
+/// A single text segment yielded by `Segmenter.segment` or `Segmenter.containing`.
+@derive(Eq)
+pub struct Segment {
+    /// Substring slice of the input text belonging to this segment.
+    pub segment: str
+    /// UTF-8 byte offset where this segment begins in the input text.
+    pub index: u64
+    /// Populated (`.Some(bool)`) only for `.Word` granularity; `.None` for `.Grapheme` and `.Sentence`.
+    pub is_word_like: Option<bool> = .None
+}

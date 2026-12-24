@@ -1,0 +1,472 @@
+namespace bintl
+
+/// Display-name category codes used by `LocaleDataProvider.display_name`.
+pub const DISPLAY_LANGUAGE: u8 = 0u8
+pub const DISPLAY_REGION: u8 = 1u8
+pub const DISPLAY_SCRIPT: u8 = 2u8
+pub const DISPLAY_DIALECT: u8 = 3u8
+pub const DISPLAY_CURRENCY: u8 = 4u8
+pub const DISPLAY_CALENDAR: u8 = 5u8
+pub const DISPLAY_DATETIME_FIELD: u8 = 6u8
+
+/// Resolved UTC offset, DST status, and zone abbreviation at an instant.
+/// Owned strictly by `bintl` so `pkg/bintl` never depends on `pkg/time`.
+@derive(Eq)
+pub struct ZoneOffsetInfo {
+    pub offset_secs: i32
+    pub is_dst: bool
+    pub abbrev: str
+}
+
+/// Projected non-Gregorian calendar date fields returned by `CalendarSystem.project_calendar_date`.
+@derive(Eq)
+pub struct CalendarDate {
+    pub calendar: str
+    pub era: str
+    pub year: i32
+    pub related_iso_year: Option<i32>
+    pub month: u8
+    pub is_leap_month: bool
+    pub month_name_narrow: str
+    pub month_name_short: str
+    pub month_name_long: str
+    pub day: u8
+}
+
+/// Pluggable time zone resolution service. Core `bintl` provides `TimeZoneProvider.Utc`
+/// (UTC, GMT, `Etc/GMT±*`, and fixed offsets); opt-in `bintl.tz` and `bintl.tz_full`
+/// provide `Core16`, `FromBlobs`, `IanaFull`, and `SystemWithFallback`.
+pub shareable service TimeZoneProvider default TimeZoneProvider.Utc {
+    fn resolve_offset(zone: str, unix_secs: i64) -> ZoneOffsetInfo fails { IntlError }
+    fn canonicalize_zone(zone: str) -> str fails { IntlError }
+    fn supported_time_zones() -> Vec<str>
+    fn local_time_zone() -> str
+}
+
+/// Pluggable CLDR locale data service. Core `bintl` provides `LocaleDataProvider.Core`
+/// (~30 lean locales); opt-in `bintl.locales_full` provides `LocaleDataProvider.Full`
+/// (~150 CLDR 49 locales) and `LocaleDataProvider.FromPack` (custom subsets).
+pub shareable service LocaleDataProvider default LocaleDataProvider.Core {
+    fn likely_script(lang: str, territory: str) -> Option<str>
+    fn default_territory(lang: str) -> Option<str>
+    fn is_rtl_script(script: str) -> bool
+    fn parent_locale_override(tag: str) -> Option<str>
+    fn number_symbols(lang: str, territory: str) -> NumberSymbols
+    fn numbering_system_zero(numsys: str) -> Option<u32>
+    fn currency_minor_digits(code: str) -> u8
+    fn currency_symbol(lang: str, territory: str, code: str, narrow: bool) -> str
+    fn currency_name(lang: str, code: str, plural: u8) -> Option<str>
+    fn currency_accounting_pattern(lang: str) -> Option<str>
+    fn compact_rule(lang: str, territory: str, long_form: bool, mag: u8, plural: u8) -> CompactRule
+    fn unit_pattern(lang: str, territory: str, unit: str, width: u8, plural: u8) -> Option<str>
+    fn month_name(lang: str, month: u8, width: u8, standalone: bool) -> str
+    fn weekday_name(lang: str, weekday: u8, width: u8, standalone: bool) -> str
+    fn day_period(lang: str, pm: bool, width: u8) -> str
+    fn date_pattern(lang: str, territory: str, length: u8, fields_id: u8) -> str
+    fn time_pattern(lang: str, territory: str, precision: u8, hour_cycle: u8) -> str
+    fn datetime_glue(lang: str, length: u8) -> str
+    fn date_range_separator(lang: str) -> str
+    fn default_hour_cycle(lang: str, territory: str) -> u8
+    fn relative_pattern(lang: str, unit: u8, width: u8, future: bool, plural: u8) -> str
+    fn relative_auto(lang: str, unit: u8, width: u8, value: i64) -> Option<str>
+    fn list_pattern(lang: str, territory: str, kind: u8, width: u8) -> ListPattern
+    fn display_name(lang: str, kind: u8, code: str, width: u8) -> Option<str>
+    fn collation_tailoring(lang: str, co: str) -> u8
+    fn collation_weight(cp: u32, tailoring: u8) -> CollationWeight
+    fn collation_expansion(cp: u32, tailoring: u8) -> Option<(u32, u32)>
+    fn is_variable_punct(cp: u32) -> bool
+}
+
+priv fn tz_ascii_lower(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn tz_pad2(n: u32) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2u64)
+    out.push_byte('0' + (n / 10u32).to_u8())
+    out.push_byte('0' + (n % 10u32).to_u8())
+    out.to_str() catch { std.Malformed { .. } => "00" }
+}
+
+priv fn tz_format_offset_abbrev(offset_secs: i32) -> str {
+    let neg: bool = offset_secs < 0i32
+    let mag: u32 = if neg { (-offset_secs).to_u32() } else { offset_secs.to_u32() }
+    let hh: u32 = mag / 3600u32
+    let mm: u32 = (mag % 3600u32) / 60u32
+    let ss: u32 = mag % 60u32
+    let sign: str = if neg { "-" } else { "+" }
+    if ss > 0u32 {
+        "${sign}${tz_pad2(hh)}:${tz_pad2(mm)}:${tz_pad2(ss)}"
+    } else {
+        "${sign}${tz_pad2(hh)}:${tz_pad2(mm)}"
+    }
+}
+
+priv fn tz_parse_2digits(s: str, at: u64) -> Option<u32> {
+    if at + 2u64 > s.len() { return .None }
+    let b0: u8 = s.byte(at)
+    let b1: u8 = s.byte(at + 1u64)
+    if !std.text.is_ascii_digit(b0) || !std.text.is_ascii_digit(b1) { return .None }
+    .Some(((b0 - '0').to_u32() * 10u32) + (b1 - '0').to_u32())
+}
+
+/// Strips a leading `+`, `-`, or Unicode minus `U+2212` (`−`, UTF-8 `E2 88 92`), returning
+/// `(is_negative, rest_start_byte)`.
+priv fn tz_strip_sign(s: str, at: u64) -> Option<(bool, u64)> {
+    let len: u64 = s.len()
+    if at >= len { return .None }
+    let b0: u8 = s.byte(at)
+    if b0 == '+' {
+        return .Some((false, at + 1u64))
+    }
+    if b0 == '-' {
+        return .Some((true, at + 1u64))
+    }
+    if b0 == 0xe2u8 && at + 3u64 <= len && s.byte(at + 1u64) == 0x88u8 && s.byte(at + 2u64) == 0x92u8 {
+        return .Some((true, at + 3u64))
+    }
+    .None
+}
+
+priv fn tz_parse_uint_range(s: str, start: u64, end: u64) -> Option<u32> {
+    if start >= end || end - start > 2u64 { return .None }
+    let acc: u32 = 0u32
+    for i in start..end {
+        let b: u8 = s.byte(i)
+        if !std.text.is_ascii_digit(b) { return .None }
+        acc = acc * 10u32 + (b - '0').to_u32()
+    }
+    .Some(acc)
+}
+
+/// Parses a bare numeric offset (`±HH`, `±HH:MM`, `±HH:MM:SS`, `±HHMM`) starting at `at`
+/// (after the sign), optionally allowing a single-digit hour when `allow_single_hour` is true.
+priv fn tz_parse_offset_body(s: str, at: u64, is_neg: bool, allow_single_hour: bool) -> Option<ZoneOffsetInfo> {
+    let len: u64 = s.len()
+    let rem: u64 = len - at
+    if rem == 0u64 { return .None }
+
+    let hh: u32 = 0u32
+    let mm: u32 = 0u32
+    let ss: u32 = 0u32
+
+    // Look for ':' delimiter.
+    let colon1: Option<u64> = .None
+    for i in at..len {
+        if s.byte(i) == ':' {
+            colon1 = .Some(i)
+            break
+        }
+    }
+
+    if colon1 is .Some(c1) {
+        let h_len: u64 = c1 - at
+        if h_len == 0u64 || h_len > 2u64 || (!allow_single_hour && h_len != 2u64) {
+            return .None
+        }
+        let .Some(h_val) = tz_parse_uint_range(s, at, c1) else { return .None }
+        hh = h_val
+        let after_c1: u64 = c1 + 1u64
+        let rest_len: u64 = len - after_c1
+        if rest_len == 2u64 {
+            let .Some(m_val) = tz_parse_2digits(s, after_c1) else { return .None }
+            mm = m_val
+        } else if rest_len == 5u64 && s.byte(after_c1 + 2u64) == ':' {
+            let .Some(m_val) = tz_parse_2digits(s, after_c1) else { return .None }
+            let .Some(s_val) = tz_parse_2digits(s, after_c1 + 3u64) else { return .None }
+            mm = m_val
+            ss = s_val
+        } else {
+            return .None
+        }
+    } else if rem == 4u64 {
+        let .Some(h_val) = tz_parse_2digits(s, at) else { return .None }
+        let .Some(m_val) = tz_parse_2digits(s, at + 2u64) else { return .None }
+        hh = h_val
+        mm = m_val
+    } else if rem == 2u64 {
+        let .Some(h_val) = tz_parse_2digits(s, at) else { return .None }
+        hh = h_val
+    } else if rem == 1u64 && allow_single_hour {
+        let .Some(h_val) = tz_parse_uint_range(s, at, len) else { return .None }
+        hh = h_val
+    } else {
+        return .None
+    }
+
+    if hh > 23u32 || mm > 59u32 || ss > 59u32 {
+        return .None
+    }
+    let total: i32 = (hh * 3600u32 + mm * 60u32 + ss).to_i32()
+    let signed: i32 = if is_neg { -total } else { total }
+    .Some(ZoneOffsetInfo {
+        offset_secs: signed
+        is_dst: false
+        abbrev: tz_format_offset_abbrev(signed)
+    })
+}
+
+/// Pure parser for UTC/GMT aliases, POSIX-inverted `Etc/GMT±H` zones (`Etc/GMT+5` = `-18000`s,
+/// `Etc/GMT-9` = `+32400`s, range `-14..=+12`), fixed numeric offsets (`[+-]HH[:MM[:SS]]`,
+/// `[+-]HHMM`, `GMT[+-]H[:MM]`), and Unicode minus `U+2212` (`−`).
+pub fn parse_fixed_offset_zone(zone: str) -> Option<ZoneOffsetInfo> {
+    if zone.is_empty() { return .None }
+    let lower: str = tz_ascii_lower(zone)
+    match lower {
+        "utc" | "z" | "etc/utc" | "etc/uct" | "etc/universal" | "etc/zulu" => {
+            return .Some(ZoneOffsetInfo { offset_secs: 0i32, is_dst: false, abbrev: "UTC" })
+        }
+        "gmt" | "etc/gmt" | "etc/gmt+0" | "etc/gmt-0" | "etc/gmt0" | "etc/greenwich" => {
+            return .Some(ZoneOffsetInfo { offset_secs: 0i32, is_dst: false, abbrev: "GMT" })
+        }
+        _ => {}
+    }
+
+    // POSIX-inverted `Etc/GMT+H` (1..=12 => UTC-H) and `Etc/GMT-H` (1..=14 => UTC+H).
+    if lower.starts_with("etc/gmt") && zone.len() > 7u64 {
+        let .Some((is_minus, body_at)) = tz_strip_sign(zone, 7u64) else { return .None }
+        // Disallow leading zeros on multi-digit hours (e.g. `Etc/GMT+05`).
+        if body_at >= zone.len() { return .None }
+        if zone.len() - body_at > 1u64 && zone.byte(body_at) == '0' { return .None }
+        let .Some(hours) = tz_parse_uint_range(zone, body_at, zone.len()) else { return .None }
+        if is_minus {
+            // `Etc/GMT-H` => UTC + H (max 14).
+            if hours > 14u32 { return .None }
+            let secs: i32 = (hours * 3600u32).to_i32()
+            let abbrev: str = if hours == 0u32 { "GMT" } else { "+${tz_pad2(hours)}" }
+            return .Some(ZoneOffsetInfo { offset_secs: secs, is_dst: false, abbrev: abbrev })
+        } else {
+            // `Etc/GMT+H` => UTC - H (max 12).
+            if hours > 12u32 { return .None }
+            let secs: i32 = -((hours * 3600u32).to_i32())
+            let abbrev: str = if hours == 0u32 { "GMT" } else { "-${tz_pad2(hours)}" }
+            return .Some(ZoneOffsetInfo { offset_secs: secs, is_dst: false, abbrev: abbrev })
+        }
+    }
+
+    // `GMT[+-]H[:MM]` / `UTC[+-]H[:MM]` (non-inverted ISO sign).
+    if (lower.starts_with("gmt") || lower.starts_with("utc")) && zone.len() > 3u64 {
+        if tz_strip_sign(zone, 3u64) is .Some((is_neg, body_at)) {
+            return tz_parse_offset_body(zone, body_at, is_neg, true)
+        }
+    }
+
+    // Bare `[+-]HH[:MM[:SS]]` or `[+-]HHMM` (including U+2212 minus).
+    if tz_strip_sign(zone, 0u64) is .Some((is_neg, body_at)) {
+        return tz_parse_offset_body(zone, body_at, is_neg, false)
+    }
+
+    .None
+}
+
+/// Canonicalizes a fixed-offset, UTC/GMT, or `Etc/GMT±H` zone identifier, if recognized.
+pub fn canonicalize_fixed_offset_zone(zone: str) -> Option<str> {
+    if zone.is_empty() { return .None }
+    let lower: str = tz_ascii_lower(zone)
+    match lower {
+        "utc" | "z" | "etc/utc" | "etc/uct" | "etc/universal" | "etc/zulu" | "gmt" | "etc/gmt" | "etc/gmt+0" | "etc/gmt-0" | "etc/gmt0" | "etc/greenwich" => {
+            return .Some("UTC")
+        }
+        _ => {}
+    }
+    if lower.starts_with("etc/gmt") && zone.len() > 7u64 {
+        let .Some(info) = parse_fixed_offset_zone(zone) else { return .None }
+        if info.offset_secs == 0i32 { return .Some("UTC") }
+        let hours: u32 = (if info.offset_secs < 0i32 { -info.offset_secs } else { info.offset_secs }).to_u32() / 3600u32
+        if info.offset_secs < 0i32 {
+            return .Some("Etc/GMT+${std.text.show<u32>(hours)}")
+        } else {
+            return .Some("Etc/GMT-${std.text.show<u32>(hours)}")
+        }
+    }
+    if parse_fixed_offset_zone(zone) is .Some(info) {
+        return .Some(tz_format_offset_abbrev(info.offset_secs))
+    }
+    .None
+}
+
+/// Default lean `TimeZoneProvider` supporting UTC, GMT, `Etc/GMT±*`, and fixed numeric offsets.
+pub layer TimeZoneProvider.Utc: TimeZoneProvider {
+    fn resolve_offset(zone: str, _unix_secs: i64) -> ZoneOffsetInfo fails { IntlError } {
+        let .Some(info) = parse_fixed_offset_zone(zone) else {
+            fail .InvalidDateTime("`$zone` is not a supported time zone")
+        }
+        info
+    }
+
+    fn canonicalize_zone(zone: str) -> str fails { IntlError } {
+        let .Some(canon) = canonicalize_fixed_offset_zone(zone) else {
+            fail .InvalidDateTime("`$zone` is not a supported time zone")
+        }
+        canon
+    }
+
+    fn supported_time_zones() -> Vec<str> {
+        ["UTC"]
+    }
+
+    fn local_time_zone() -> str {
+        "UTC"
+    }
+}
+
+priv fn core_narrow_currency_symbol(lang: str, territory: str, code: str) -> str {
+    match code {
+        "USD" | "CAD" | "AUD" | "HKD" | "MXN" | "NZD" | "SGD" | "TWD" | "ARS" | "CLP" | "COP" => "$$"
+        "BRL" => "R$$"
+        "CNY" | "JPY" => "¥"
+        "EUR" => "€"
+        "GBP" => "£"
+        "INR" => "₹"
+        "KRW" => "₩"
+        "TRY" => "₺"
+        "RUB" => "₽"
+        "PLN" => "zł"
+        "THB" => "฿"
+        "VND" => "₫"
+        "ILS" => "₪"
+        "UAH" => "₴"
+        _ => currency_symbol(lang, territory, code)
+    }
+}
+
+/// Default lean `LocaleDataProvider` backed by the built-in ~30-locale Core CLDR tables.
+pub layer LocaleDataProvider.Core: LocaleDataProvider {
+    fn likely_script(lang: str, territory: str) -> Option<str> {
+        likely_script(lang, territory)
+    }
+
+    fn default_territory(lang: str) -> Option<str> {
+        default_territory(lang)
+    }
+
+    fn is_rtl_script(script: str) -> bool {
+        is_rtl_script(script)
+    }
+
+    fn parent_locale_override(tag: str) -> Option<str> {
+        parent_locale_override(tag)
+    }
+
+    fn number_symbols(lang: str, territory: str) -> NumberSymbols {
+        number_symbols(lang, territory)
+    }
+
+    fn numbering_system_zero(numsys: str) -> Option<u32> {
+        numbering_system_zero(numsys)
+    }
+
+    fn currency_minor_digits(code: str) -> u8 {
+        currency_minor_digits(code)
+    }
+
+    fn currency_symbol(lang: str, territory: str, code: str, narrow: bool) -> str {
+        if narrow {
+            core_narrow_currency_symbol(lang, territory, code)
+        } else {
+            currency_symbol(lang, territory, code)
+        }
+    }
+
+    fn currency_name(_lang: str, _code: str, _plural: u8) -> Option<str> {
+        .None
+    }
+
+    fn currency_accounting_pattern(_lang: str) -> Option<str> {
+        .None
+    }
+
+    fn compact_rule(lang: str, territory: str, long_form: bool, mag: u8, plural: u8) -> CompactRule {
+        compact_rule(lang, territory, long_form, mag, plural)
+    }
+
+    fn unit_pattern(lang: str, territory: str, unit: str, width: u8, plural: u8) -> Option<str> {
+        unit_pattern(lang, territory, unit, width, plural)
+    }
+
+    fn month_name(lang: str, month: u8, width: u8, standalone: bool) -> str {
+        month_name(lang, width, month, standalone)
+    }
+
+    fn weekday_name(lang: str, weekday: u8, width: u8, _standalone: bool) -> str {
+        weekday_name(lang, width, weekday)
+    }
+
+    fn day_period(lang: str, pm: bool, _width: u8) -> str {
+        day_period(lang, pm)
+    }
+
+    fn date_pattern(lang: str, territory: str, length: u8, fields_id: u8) -> str {
+        date_pattern(lang, territory, length, fields_id)
+    }
+
+    fn time_pattern(lang: str, _territory: str, precision: u8, hour_cycle: u8) -> str {
+        time_pattern(lang, hour_cycle, precision)
+    }
+
+    fn datetime_glue(lang: str, length: u8) -> str {
+        datetime_glue(lang, length)
+    }
+
+    fn date_range_separator(lang: str) -> str {
+        date_range_separator(lang)
+    }
+
+    fn default_hour_cycle(lang: str, territory: str) -> u8 {
+        default_hour_cycle(lang, territory)
+    }
+
+    fn relative_pattern(lang: str, unit: u8, width: u8, future: bool, plural: u8) -> str {
+        relative_pattern(lang, unit, width, future, plural)
+    }
+
+    fn relative_auto(lang: str, unit: u8, width: u8, value: i64) -> Option<str> {
+        if value >= -2i64 && value <= 2i64 {
+            relative_auto(lang, unit, width, value.to_i8())
+        } else {
+            .None
+        }
+    }
+
+    fn list_pattern(lang: str, territory: str, kind: u8, width: u8) -> ListPattern {
+        list_pattern(lang, territory, kind, width)
+    }
+
+    fn display_name(lang: str, kind: u8, code: str, width: u8) -> Option<str> {
+        match kind {
+            0u8 => display_language(lang, code)
+            1u8 => display_territory(lang, code, if width == 0u8 { 0u8 } else { 1u8 })
+            2u8 => display_script(lang, code)
+            3u8 => display_dialect(lang, code)
+            _ => .None
+        }
+    }
+
+    fn collation_tailoring(lang: str, co: str) -> u8 {
+        collation_tailoring(lang, co)
+    }
+
+    fn collation_weight(cp: u32, tailoring: u8) -> CollationWeight {
+        collation_weight(cp, tailoring)
+    }
+
+    fn collation_expansion(cp: u32, tailoring: u8) -> Option<(u32, u32)> {
+        collation_expansion(cp, tailoring)
+    }
+
+    fn is_variable_punct(cp: u32) -> bool {
+        is_variable_punct(cp)
+    }
+}
+
+/// Default core bundle wiring Gregorian calendars, Core ~30-locale CLDR data, and UTC/fixed-offset time zones.
+pub bundle BIntlCore = {
+    GregorianCalendar,
+    LocaleDataProvider.Core,
+    TimeZoneProvider.Utc
+}

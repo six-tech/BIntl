@@ -61,10 +61,11 @@ pub struct UnitFormatter {
 
 /// Creates a formatter of amounts of `unit` (a CLDR unit id such as `"kilometer"`) for `locale`,
 /// honoring its `-u-nu-` numbering system extension.
-pub fn UnitFormatter.new(locale: Locale, unit: str, options: UnitOptions) -> UnitFormatter fails { IntlError } {
+pub fn UnitFormatter.new(locale: Locale, unit: str, options: UnitOptions) -> UnitFormatter needs { LocaleDataProvider } fails { IntlError } {
     let frac: (u8, u8) = fraction_digits(options.minimum_fraction_digits, options.maximum_fraction_digits, 3u8)?
     let trimmed: str = unit.trim()
-    if !is_known_unit(trimmed) {
+    let territory: str = locale.territory.clone() ?? ""
+    if !is_known_unit(trimmed) && LocaleDataProvider.unit_pattern(locale.language, territory, trimmed, options.display.to_code(), 5u8).is_none() {
         fail .InvalidOptions("`$unit` is not a unit of length, area, volume, mass or duration that names are known for")
     }
     let num_opts: NumberOptions = NumberOptions {
@@ -76,7 +77,6 @@ pub fn UnitFormatter.new(locale: Locale, unit: str, options: UnitOptions) -> Uni
         sign_display: .Auto
     }
     let num_fmt: NumberFormatter = NumberFormatter.new(locale, num_opts)?
-    let territory: str = locale.territory.clone() ?? ""
     UnitFormatter {
         lang: locale.language.clone()
         territory: territory
@@ -98,10 +98,10 @@ pub fn UnitFormatter.unit(fmt: UnitFormatter) -> str {
 }
 
 /// Formats `amount` of the unit, rounding and padding its fraction per `UnitOptions`.
-pub fn UnitFormatter.format(fmt: UnitFormatter, amount: Number) -> str {
+pub fn UnitFormatter.format(fmt: UnitFormatter, amount: Number) -> str needs { LocaleDataProvider } {
     let resolved: Number = fmt.num_fmt.resolve(amount)
     let pcat: u8 = fmt.plural_rules.category(resolved).to_code()
     let num_str: str = fmt.num_fmt.format(amount)
-    let pattern: str = unit_pattern(fmt.lang, fmt.territory, fmt.unit_id, fmt.display.to_code(), pcat) ?? "{n}"
+    let pattern: str = LocaleDataProvider.unit_pattern(fmt.lang, fmt.territory, fmt.unit_id, fmt.display.to_code(), pcat) ?? "{n}"
     pattern.replace("{n}", num_str)
 }

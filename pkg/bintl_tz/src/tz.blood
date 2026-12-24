@@ -6,6 +6,165 @@ priv fn div_euclid_i64(a: i64, b: i64) -> i64 {
     if r < 0i64 { q - 1i64 } else { q }
 }
 
+priv fn tz_ascii_lower(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let b: u8 = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn canonical_core16_name(zone: str) -> Option<str> {
+    match tz_ascii_lower(zone) {
+        "america/chicago" => .Some("America/Chicago")
+        "america/denver" => .Some("America/Denver")
+        "america/los_angeles" => .Some("America/Los_Angeles")
+        "america/new_york" => .Some("America/New_York")
+        "asia/kolkata" => .Some("Asia/Kolkata")
+        "asia/shanghai" => .Some("Asia/Shanghai")
+        "asia/tokyo" => .Some("Asia/Tokyo")
+        "australia/sydney" => .Some("Australia/Sydney")
+        "etc/utc" => .Some("Etc/UTC")
+        "europe/berlin" => .Some("Europe/Berlin")
+        "europe/london" => .Some("Europe/London")
+        "europe/paris" => .Some("Europe/Paris")
+        "europe/vienna" => .Some("Europe/Vienna")
+        "europe/zagreb" => .Some("Europe/Zagreb")
+        "europe/zurich" => .Some("Europe/Zurich")
+        "utc" => .Some("UTC")
+        _ => .None
+    }
+}
+
+/// Pure helper parsing UTC/GMT aliases, POSIX-inverted `Etc/GMT±H` zones (`Etc/GMT+5` = `-18000`s,
+/// `Etc/GMT-9` = `+32400`s, range `-14..=+12`), fixed numeric offsets (`[+-]HH[:MM[:SS]]`,
+/// `[+-]HHMM`, `GMT[+-]H[:MM]`), and Unicode minus `U+2212` (`−`).
+pub fn parse_fixed_offset_zone(zone: str) -> Option<bintl.ZoneOffsetInfo> {
+    bintl.parse_fixed_offset_zone(zone)
+}
+
+priv fn parse_tzif_offset(bytes: [u8], zone: str, unix_secs: i64) -> bintl.ZoneOffsetInfo fails { bintl.IntlError } {
+    let tz: time.TimeZone = time.TimeZone.parse(bytes) catch {
+        time.TzError { .. } => fail .InvalidDateTime("`$zone` is no valid IANA time zone")
+    }
+    let info: time.ZoneInfo = tz.offset_at(unix_secs)
+    bintl.ZoneOffsetInfo {
+        offset_secs: info.offset_secs
+        is_dst: info.is_dst
+        abbrev: info.abbrev
+    }
+}
+
+priv fn resolve_core16(zone: str, unix_secs: i64) -> bintl.ZoneOffsetInfo fails { bintl.IntlError } {
+    if canonical_core16_name(zone) is .Some(canon) {
+        if embedded_tzif(canon) is .Some(bytes) {
+            return parse_tzif_offset(bytes.view_of(), zone, unix_secs)?
+        }
+    }
+    if parse_fixed_offset_zone(zone) is .Some(fixed) {
+        return fixed
+    }
+    fail .InvalidDateTime("`$zone` is no IANA time zone")
+}
+
+priv fn find_blob_key(blobs: Map<str, Vec<u8>>, zone: str) -> Option<str> {
+    if blobs.contains(zone) {
+        return .Some(zone.clone())
+    }
+    let want: str = tz_ascii_lower(zone)
+    let keys: [str] = blobs.keys_view()
+    for i in 0u64..keys.len() {
+        if tz_ascii_lower(keys[i]) == want {
+            return .Some(keys[i].clone())
+        }
+    }
+    .None
+}
+
+/// Lean `TimeZoneProvider` backed by the 16 embedded core IANA TZif v2 zones plus fixed offsets
+/// and POSIX-inverted `Etc/GMT±*`. Zero filesystem or environment capabilities required.
+pub layer TimeZoneProvider.Core16: bintl.TimeZoneProvider {
+    fn resolve_offset(zone: str, unix_secs: i64) -> bintl.ZoneOffsetInfo fails { bintl.IntlError } {
+        resolve_core16(zone, unix_secs)?
+    }
+
+    fn canonicalize_zone(zone: str) -> str fails { bintl.IntlError } {
+        if canonical_core16_name(zone) is .Some(canon) {
+            return canon
+        }
+        if bintl.canonicalize_fixed_offset_zone(zone) is .Some(canon) {
+            return canon
+        }
+        fail .InvalidDateTime("`$zone` is no IANA time zone")
+    }
+
+    fn supported_time_zones() -> Vec<str> {
+        [
+            "America/Chicago",
+            "America/Denver",
+            "America/Los_Angeles",
+            "America/New_York",
+            "Asia/Kolkata",
+            "Asia/Shanghai",
+            "Asia/Tokyo",
+            "Australia/Sydney",
+            "Etc/UTC",
+            "Europe/Berlin",
+            "Europe/London",
+            "Europe/Paris",
+            "Europe/Vienna",
+            "Europe/Zagreb",
+            "Europe/Zurich",
+            "UTC",
+        ]
+    }
+
+    fn local_time_zone() -> str {
+        "UTC"
+    }
+}
+
+/// Custom `TimeZoneProvider` backed by caller-supplied TZif blobs (`zone_name -> tzif_bytes`),
+/// with fallback to fixed offsets and `Etc/GMT±*`. Zero filesystem capabilities required.
+pub layer TimeZoneProvider.FromBlobs(blobs: Map<str, Vec<u8>>): bintl.TimeZoneProvider {
+    fn resolve_offset(zone: str, unix_secs: i64) -> bintl.ZoneOffsetInfo fails { bintl.IntlError } {
+        if find_blob_key(blobs, zone) is .Some(key) {
+            if blobs.get_view(key) is .Some(raw) {
+                return parse_tzif_offset(raw.view_of(), zone, unix_secs)?
+            }
+        }
+        if parse_fixed_offset_zone(zone) is .Some(fixed) {
+            return fixed
+        }
+        fail .InvalidDateTime("`$zone` is no IANA time zone")
+    }
+
+    fn canonicalize_zone(zone: str) -> str fails { bintl.IntlError } {
+        if find_blob_key(blobs, zone) is .Some(key) {
+            return key
+        }
+        if bintl.canonicalize_fixed_offset_zone(zone) is .Some(canon) {
+            return canon
+        }
+        fail .InvalidDateTime("`$zone` is no IANA time zone")
+    }
+
+    fn supported_time_zones() -> Vec<str> {
+        let keys: [str] = blobs.keys_view()
+        let out: Vec<str> = Vec.with_capacity<str>(keys.len())
+        for i in 0u64..keys.len() {
+            out.push(keys[i].clone())
+        }
+        out.sort_by { a, b => std.text.cmp(a, b) }
+        out
+    }
+
+    fn local_time_zone() -> str {
+        "UTC"
+    }
+}
+
 priv fn load_zone(time_zone: str) -> time.TimeZone fails { bintl.IntlError } {
     let .Some(bytes) = embedded_tzif(time_zone) else {
         fail .InvalidDateTime("`$time_zone` is no IANA time zone")
