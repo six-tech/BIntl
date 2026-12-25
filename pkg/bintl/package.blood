@@ -1,7 +1,7 @@
 /// Core pure-Blood CLDR/UCA internationalization library (port of dXn.Intl v0.1.2).
 Package {
     name: "bintl"
-    version: "0.1.2"
+    version: "0.1.3"
     caps: []
     test_caps: [.Fs, .Env, .Stdio]
 }

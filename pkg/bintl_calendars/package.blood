@@ -1,7 +1,7 @@
 /// Opt-in non-Gregorian CLDR calendars addon for bintl (Buddhist, Japanese, Hebrew).
 Package {
-    name: "bintl.calendars"
-    version: "0.1.2"
+    name: "bintl_calendars"
+    version: "0.1.3"
     caps: []
     test_caps: [.Fs, .Env, .Stdio]
     deps: [

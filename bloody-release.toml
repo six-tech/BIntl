@@ -22,21 +22,21 @@ version_group = "bintl"
 git_tag_enable = true
 
 [[package]]
-name = "bintl.calendars"
+name = "bintl_calendars"
 version_group = "bintl"
 
 [[package]]
-name = "bintl.tz"
+name = "bintl_tz"
 version_group = "bintl"
 
 [[package]]
-name = "bintl.tz_full"
+name = "bintl_tz_full"
 version_group = "bintl"
 
 [[package]]
-name = "bintl.ecma402"
+name = "bintl_ecma402"
 version_group = "bintl"
 
 [[package]]
-name = "bintl.locales_full"
+name = "bintl_locales_full"
 version_group = "bintl"
