@@ -40,7 +40,7 @@ pub fn DisplayNamesType.parse(text: str) -> DisplayNamesType fails { bintl.IntlE
 }
 
 impl std.Show for DisplayNamesType {
-    pub fn show(t: DisplayNamesType, mut out: str) {
+    fn show(t: DisplayNamesType, mut out: str) {
         out.push(t.as_str())
     }
 }
@@ -73,7 +73,7 @@ pub fn DisplayNamesStyle.parse(text: str) -> DisplayNamesStyle fails { bintl.Int
 }
 
 impl std.Show for DisplayNamesStyle {
-    pub fn show(s: DisplayNamesStyle, mut out: str) {
+    fn show(s: DisplayNamesStyle, mut out: str) {
         out.push(s.as_str())
     }
 }
@@ -103,7 +103,7 @@ pub fn DisplayNamesFallback.parse(text: str) -> DisplayNamesFallback fails { bin
 }
 
 impl std.Show for DisplayNamesFallback {
-    pub fn show(f: DisplayNamesFallback, mut out: str) {
+    fn show(f: DisplayNamesFallback, mut out: str) {
         out.push(f.as_str())
     }
 }
@@ -133,7 +133,7 @@ pub fn LanguageDisplay.parse(text: str) -> LanguageDisplay fails { bintl.IntlErr
 }
 
 impl std.Show for LanguageDisplay {
-    pub fn show(d: LanguageDisplay, mut out: str) {
+    fn show(d: LanguageDisplay, mut out: str) {
         out.push(d.as_str())
     }
 }

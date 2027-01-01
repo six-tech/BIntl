@@ -323,7 +323,7 @@ pub fn IntlLocale.to_str(loc: IntlLocale) -> str {
 }
 
 impl std.Show for IntlLocale {
-    pub fn show(loc: IntlLocale, mut out: str) {
+    fn show(loc: IntlLocale, mut out: str) {
         out.push(loc.to_str())
     }
 }

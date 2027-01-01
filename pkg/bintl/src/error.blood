@@ -18,7 +18,7 @@ pub enum IntlError {
 }
 
 impl std.Show for IntlError {
-    pub fn show(e: IntlError, mut out: str) {
+    fn show(e: IntlError, mut out: str) {
         match e {
             .InvalidLocale(tag) => out.push("`$tag` is not a valid language tag")
             .InvalidNumber(text) => out.push("`$text` is not a number that can be formatted")

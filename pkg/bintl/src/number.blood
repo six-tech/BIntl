@@ -430,7 +430,7 @@ pub fn Number.to_str(n: Number) -> str {
 }
 
 impl std.Show for Number {
-    pub fn show(n: Number, mut out: str) {
+    fn show(n: Number, mut out: str) {
         out.push(n.to_str())
     }
 }

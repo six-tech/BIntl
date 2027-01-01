@@ -22,7 +22,7 @@ pub struct DateTime {
 }
 
 impl std.Show for DateTime {
-    pub fn show(dt: DateTime, mut out: str) {
+    fn show(dt: DateTime, mut out: str) {
         out.push("${dt.year}-${pad2_ascii(dt.month)}-${pad2_ascii(dt.day)}T${pad2_ascii(dt.hour)}:${pad2_ascii(dt.minute)}:${pad2_ascii(dt.second)}")
     }
 }

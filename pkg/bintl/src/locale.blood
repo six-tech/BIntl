@@ -18,7 +18,7 @@ pub fn Direction.as_str(d: Direction) -> str {
 }
 
 impl std.Show for Direction {
-    pub fn show(d: Direction, mut out: str) {
+    fn show(d: Direction, mut out: str) {
         out.push(d.as_str())
     }
 }
@@ -76,7 +76,7 @@ pub fn Locale.to_str(loc: Locale) -> str {
 }
 
 impl std.Show for Locale {
-    pub fn show(loc: Locale, mut out: str) {
+    fn show(loc: Locale, mut out: str) {
         out.push(loc.to_str())
     }
 }

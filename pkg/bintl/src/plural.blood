@@ -63,7 +63,7 @@ pub fn PluralCategory.parse(keyword: str) -> PluralCategory fails { IntlError } 
 }
 
 impl std.Show for PluralCategory {
-    pub fn show(c: PluralCategory, mut out: str) {
+    fn show(c: PluralCategory, mut out: str) {
         out.push(c.as_str())
     }
 }

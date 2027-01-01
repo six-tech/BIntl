@@ -25,7 +25,7 @@ pub fn CollatorUsage.parse(text: str) -> CollatorUsage fails { bintl.IntlError }
 }
 
 impl std.Show for CollatorUsage {
-    pub fn show(u: CollatorUsage, mut out: str) {
+    fn show(u: CollatorUsage, mut out: str) {
         out.push(u.as_str())
     }
 }
@@ -58,7 +58,7 @@ pub fn EcmaCaseFirst.parse(text: str) -> EcmaCaseFirst fails { bintl.IntlError }
 }
 
 impl std.Show for EcmaCaseFirst {
-    pub fn show(cf: EcmaCaseFirst, mut out: str) {
+    fn show(cf: EcmaCaseFirst, mut out: str) {
         out.push(cf.as_str())
     }
 }
